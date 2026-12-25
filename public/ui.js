@@ -22,6 +22,7 @@ const tasks = {
   registration: '报名待审提醒',
   index: '更新索引',
   appointment: '日程提醒',
+  ownerNotice: '管理员提醒',
   weekly: '每周权益提醒',
   rank: '内容排序',
   reminder: '签到提醒',
@@ -79,6 +80,8 @@ const verbs = {
   ingest: '同步数据',
 }
 const labels = {
+  policy: '推荐与权益策略',
+  programs: '子社群',
   name: '名称',
   type: '类型',
   entity: '关联编号',
@@ -151,7 +154,7 @@ function catalog() {
     <label class="search">${icon('搜索')}<input type="search" placeholder="搜索圈名或编号" aria-label="搜索圈子" id="query" value="${h(s.query)}"></label>
     <select aria-label="类型" id="type">${opts({ '': '全部类型', ...Object.fromEntries(s.home.types.map((x) => [x, x])) }, s.type)}</select>
     <select aria-label="状态" id="status">${opts({ '': '全部状态', live: '开放', limited: '指定可见', offline: '已下线' }, s.status)}</select></div>
-    <div class="tools">${ops ? btn('批量改状态', 'batchStatus', {}, 'subtle') : ''}
+    <div class="tools">${ops ? btn('批量改配置', 'batchConfig', {}, 'subtle') + btn('批量改状态', 'batchStatus', {}, 'subtle') : ''}
     <select aria-label="排序" id="order">${opts({ heat: '热度优先', time: '最近更新', member: '成员最多' }, s.order)}</select></div></div>
     <div id="catalogRows">${listRows()}</div></section>`
   )
@@ -205,17 +208,38 @@ function reviews() {
         const diff = r.changes
           .map(({ settings, before }) => {
             const pretty = (k, v) =>
-              k === 'owner'
-                ? who(v)
-                : typeof v === 'boolean'
+              k === 'policy' && v
+                ? '个性化 ' +
+                  v.exposure +
+                  '% · 优先 ' +
+                  v.prefix +
+                  ' 条 · 每 ' +
+                  v.interval +
+                  ' 条插卡 · 月上限 ' +
+                  (v.monthlyCap || '不限') +
+                  ' · 管理员' +
+                  (v.hideAdmins ? '隐藏' : '公开') +
+                  ' · 生效区间 ' +
+                  v.start +
+                  ' 至 ' +
+                  v.end
+                : k === 'programs' && v
                   ? v
-                    ? '开启'
-                    : '关闭'
-                  : Array.isArray(v)
-                    ? v.join('、')
-                    : k === 'status'
-                      ? { live: '开放', limited: '指定可见', offline: '下线' }[v]
-                      : v
+                      .map((x) =>
+                        [x.key, x.name, x.status, x.entities.join('、'), x.tasks.join('、')].join(' · '),
+                      )
+                      .join(' / ') || '无'
+                  : k === 'owner'
+                    ? who(v)
+                    : typeof v === 'boolean'
+                      ? v
+                        ? '开启'
+                        : '关闭'
+                      : Array.isArray(v)
+                        ? v.join('、')
+                        : k === 'status'
+                          ? { live: '开放', limited: '指定可见', offline: '下线' }[v]
+                          : v
             const items = Object.keys(settings).filter(
               (k) => !before || JSON.stringify(before[k]) !== JSON.stringify(settings[k]),
             )
@@ -354,6 +378,7 @@ async function refresh(key = s.c?.id) {
   render()
 }
 async function command(op, data) {
+  if (op === 'propose') await api('actions/propose', { ...data, preview: true })
   await api('actions/' + op, { ...(s.c ? { circle: s.c.id } : {}), ...data })
   if (op === 'propose') {
     s.page = '审核中心'
@@ -473,11 +498,12 @@ async function click(go, a) {
       )
         return
       return command(a.op, a.data)
+    case 'batchConfig':
     case 'batchStatus': {
       const ids = checked('circleRow')
       if (!ids.length) return flash('请先选择圈子')
       return dialog({
-        kind: 'batchStatus',
+        kind: go,
         items: ids.map((id) => ({ circle: id, version: s.home.circles.find((c) => c.id === id).version })),
       })
     }

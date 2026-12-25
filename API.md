@@ -45,7 +45,7 @@ rm "$jar"
 
 ## 写操作
 
-通过 `POST /api/actions/{命令}` 提交 JSON。除 propose、decide、callback、retry、entity、receive、rebuild、reconcile，均需要 `circle`。写入支持 `Idempotency-Key` 请求头，按用户隔离。相同请求编号用于不同操作或请求体返回 409。幂等仅对同一 JSON 序列化顺序生效。
+通过 `POST /api/actions/{命令}` 提交 JSON。除 propose、decide、callback、retry、entity、receive、rebuild、reconcile、rotate、migrateCredits、cleanup，均需要 `circle`。写入支持 `Idempotency-Key` 请求头，按用户隔离。相同请求编号用于不同操作或请求体返回 409。幂等仅对同一 JSON 序列化顺序生效。
 
 | 命令 | 参数 |
 |---|---|
@@ -105,3 +105,14 @@ rm "$jar"
 | `rebuild`、`reconcile` | 主管传 ids 触发重算。历史校验传 rows，每项有 circle、user、signs 日期数组。默认预览，apply 为 true 时仅补缺失的成员关系和签到 |
 
 `POST /api/uploads` 提交 `{"purpose":"image"}` 或 `{"purpose":"clip"}`。浏览器向返回的 path 上传文件时以 X-Upload-Key 传 key。授权绑定用户、文件类别，五分钟内一次有效。保留旧版已登录用户直接上传接口。活动 material 可选 none、image、video 或 audio。报名时使用本人的素材。仅提交者、活动管理者和运营可读取仅用于报名的素材。
+
+## 运营策略与维护
+
+- `propose` 支持 `preview: true`，只校验并返回变更清单。正常提交与最终通过时各自校验一次版本、同名、关联实体和任务。审批前的预检不预留编号。
+- 变更的 data 可以提供 policy 对象，包含 exposure（0 到 100）、prefix（1 到 25）、interval（1 到 25）、start、end（生效时间范围，毫秒）、hideAdmins 和 monthlyCap（0 表示不设总上限）。时间范围仅控制兴趣排序。任务 rule 可传 minLikes 指定帖子或视频所需点赞数。
+- data.programs 为替换式子社群配置数组。每项有唯一 key、name、status（draft、live、offline）、entities 编号数组及 tasks 任务编号数组。传空数组清空。已开放子社群的关联实体参与 receive 分发。
+- 新增圈子资源 programs、pinned，分别返回子社群和可见置顶。ledger 支持 direction 为 credit、debit 或 all，可叠加 month 过滤。
+- `rotate` 轮换自己的本地展示标识。主管可传 users 批量轮换。GET /api/identity 读取自己的标识，运营可以带 alias 反查。旧编号立即失效。本地标识不能登录或用于任何外部账户授权。
+- `migrateCredits` 传 rows，每项为 circle、user、date、amount、reference。主管默认预览差异，apply 为 true 时补录缺失收入。相同来源编号的日期或金额冲突会回滚整批。
+- `cleanup` 由主管传 ids 预览已过期禁言和失效任务引用，apply 为 true 时清理。保留原始操作历史。
+- 错误 JSON 包含 error 和 code。已登录的业务请求还会带 trace 用于查找进程调用记录。

@@ -228,6 +228,7 @@ export function serverFor(db, mesh = null) {
         res.setHeader('Set-Cookie', 'orbit=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
         return ok({ ok: true })
       }
+      if (get && path === '/api/identity') return ok(await invoke({ kind: 'identity' }))
       if (get && path === '/api/home') return ok(await home())
       if (get && path === '/api/board') return ok(await invoke({ kind: 'board' }))
       if (get && path === '/api/highlights') return ok(await invoke({ kind: 'highlights' }))
@@ -335,7 +336,26 @@ export function serverFor(db, mesh = null) {
       throw new Problem('路径不存在', 404)
     } catch (error) {
       if (!error.status) console.error(error)
-      send(res, error.status ?? 500, { error: error.status ? error.message : '服务暂不可用' })
+      const status = error.status ?? 500
+      const code =
+        {
+          400: 'INVALID',
+          401: 'SESSION',
+          403: 'DENIED',
+          404: 'MISSING',
+          409: 'CONFLICT',
+          410: 'EXPIRED',
+          413: 'TOO_LARGE',
+          415: 'MEDIA',
+          416: 'RANGE',
+          503: 'UNAVAILABLE',
+          504: 'TIMEOUT',
+        }[status] ?? 'ERROR'
+      send(res, status, {
+        code,
+        error: error.status ? error.message : '服务暂不可用',
+        trace: res.getHeader('X-Trace-Id'),
+      })
     }
   })
 }

@@ -76,9 +76,25 @@ export function claimInfo(c, user, task, now) {
   const period = month(now)
   const received = w.ledger.filter((v) => v.task === task.id && v.date.startsWith(period))
   const used = received.reduce((n, v) => n + v.amount, 0)
-  const current = progress(c, user, task.rule, now, period + '-01')
+  const current =
+    task.minLikes && ['post', 'video'].includes(task.rule)
+      ? c.entries.filter(
+          (e) =>
+            e.user === user &&
+            !e.parent &&
+            !e.hidden &&
+            e.state === 'published' &&
+            day(e.created).startsWith(period) &&
+            e.likes.length >= task.minLikes &&
+            (task.rule === 'post' || e.kind === 'video'),
+        ).length
+      : progress(c, user, task.rule, now, period + '-01')
   const eligible = task.repeat ? Math.floor(current / task.threshold) : +(current >= task.threshold)
-  const reward = Math.max(0, Math.min(task.reward, task.limit - used))
+  const cap = c.policy?.monthlyCap
+  const paid = w.ledger
+    .filter((v) => v.task && v.date.startsWith(period) && v.amount > 0 && v.category !== 'benefits')
+    .reduce((n, v) => n + v.amount, 0)
+  const reward = Math.max(0, Math.min(task.reward, task.limit - used, cap ? cap - paid : Infinity))
   return { current, used, claimable: reward > 0 && received.length < eligible, reward }
 }
 export function leaderboard(c, now, period) {
@@ -117,6 +133,8 @@ function rule({ c, u, p }) {
   const existing = p.id ? find(list, p.id) : null
   if (p.remove === true) {
     check(existing, '需要指定规则')
+    if (key === 'tasks')
+      check(!c.programs?.some((v) => v.tasks.includes(existing.id)), '请先解除子社群中的任务关联', 409)
     list.splice(list.indexOf(existing), 1)
     if (key === 'badges')
       for (const w of Object.values(c.wallets)) {
@@ -136,6 +154,7 @@ function rule({ c, u, p }) {
     row.reward = num(p.reward, 1, 100)
     row.limit = key === 'tasks' ? num(p.limit ?? p.reward, 1, 1000) : row.reward
     row.repeat = key === 'tasks' && p.repeat === true
+    if (key === 'tasks') row.minLikes = num(p.minLikes ?? existing?.minLikes ?? 0, 0, 1000000)
   }
   if (existing) Object.assign(existing, row)
   else list.push(row)
@@ -157,7 +176,7 @@ function claim(ctx) {
     check(!w.claims.includes(t.id) && heat(c) >= t.threshold, '热度不足或权益已领取', 409)
     w.claims.push(t.id)
   }
-  w.ledger.unshift({ id: id(), date, task: t.id, amount, reason: t.name })
+  w.ledger.unshift({ id: id(), date, category: type, task: t.id, amount, reason: t.name })
   return { amount, balance: balance(w) }
 }
 export const engagement = {

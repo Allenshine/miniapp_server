@@ -5,7 +5,7 @@ import { unlock, heat } from './engagement.mjs'
 
 const assignments = {
   sorter: ['rank'],
-  delivery: ['announcement', 'reply', 'appointment', 'opening', 'registration'],
+  delivery: ['ownerNotice', 'announcement', 'reply', 'appointment', 'opening', 'registration'],
   bridge: ['group', 'ingest'],
   rewards: ['daily', 'weekly', 'reminder', 'recognize'],
   indexer: ['index'],
@@ -25,8 +25,20 @@ function scheduled(db, now) {
   db.run('DELETE FROM ranking WHERE created<?', now - 7 * 86400000)
   db.run('DELETE FROM accounts WHERE expiry<=?', now)
   const hour = Math.floor(now / 3600000)
+  const last = db.one("SELECT stamp FROM checkpoints WHERE role='schedule'")?.stamp ?? now
+  db.run("INSERT OR REPLACE INTO checkpoints VALUES('schedule',?)", Math.max(last, now))
   for (const c of db.list('circles')) {
     db.enqueue(c.id, 'rank', {}, now, c.id + '-rank-' + hour)
+    // Coalesce missed maintenance; never send stale reminders.
+    const gap = Math.min(7, Math.max(0, Math.round((Date.parse(day(now)) - Date.parse(day(last))) / 86400000)))
+    if (gap) {
+      db.enqueue(c.id, 'index', {}, now, c.id + '-repair-' + day(now))
+      for (let n = 1; n <= gap; n++)
+        if (new Date(day(now, -n)).getUTCDay() === 0) {
+          db.enqueue(c.id, 'weekly', {}, now, c.id + '-weekly-' + day(now, -n))
+          break
+        }
+    }
     for (const a of c.activities) enqueueEvent(db, c, a, now)
     db.enqueue(c.id, 'daily', {}, now, c.id + '-daily-' + day(now))
     if (new Date(now + 28800000).getUTCDay() === 0)
@@ -39,6 +51,9 @@ function consume(db, job, now) {
   const c = db.get('circles', job.circle),
     p = job.input
   switch (job.type) {
+    case 'ownerNotice':
+      if (c.owner === p.uid || c.admins.includes(p.uid)) notify(c, p.uid, '运营配置已审核生效', now, job.id)
+      break
     case 'daily':
       c.bans = c.bans.filter((v) => v.until > now)
       for (const user of c.members) unlock(c, user, now)
@@ -85,7 +100,10 @@ function consume(db, job, now) {
     }
     case 'rank': {
       c.ranks = rankEntries(c, now)
-      const version = db.one('SELECT COALESCE(MAX(version),0)+1 AS n FROM ranking WHERE circle=?', c.id).n
+      const version = Math.max(
+        (c.rankVersion ?? 0) + 1,
+        db.one('SELECT COALESCE(MAX(version),0)+1 AS n FROM ranking WHERE circle=?', c.id).n,
+      )
       db.run('INSERT INTO ranking VALUES(?,?,?,?)', c.id, version, now, JSON.stringify(c.ranks))
       c.rankVersion = version
       break

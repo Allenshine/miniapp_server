@@ -46,7 +46,14 @@ function receive({ db, u, p, now }) {
     check(previous.payload === body, '事件编号重复且数据不一致', 409)
     return JSON.parse(previous.result)
   }
-  const targets = db.list('circles').filter((c) => c.entity === entity || c.links?.includes(entity))
+  const targets = db
+    .list('circles')
+    .filter(
+      (c) =>
+        c.entity === entity ||
+        c.links?.includes(entity) ||
+        c.programs?.some((v) => v.status === 'live' && v.entities.includes(entity)),
+    )
   check(targets.length, '没有匹配的圈子', 404)
   const jobs = targets.map((c) => {
     const parent = p.parents?.[c.id] ?? p.parent

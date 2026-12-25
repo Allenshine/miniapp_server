@@ -1,3 +1,4 @@
+import { controls, validateLinks } from './controls.mjs'
 import {
   account,
   cleanContent,
@@ -34,8 +35,15 @@ function validateChanges(db, changes) {
   for (const change of changes) {
     const old = rows.get(change.circle)
     check((old?.version ?? 0) === change.version, '配置已更新，请重新提审', 409)
+    validateLinks(db, change.settings, old)
     rows.set(change.circle, change.settings)
   }
+  const seen = new Set()
+  for (const c of rows.values())
+    for (const v of c.programs ?? []) {
+      check(!seen.has(v.key), '子社群编号已绑定其他圈子', 409)
+      seen.add(v.key)
+    }
   verify([...rows.values()])
 }
 function propose({ db, u, p, now }) {
@@ -49,6 +57,8 @@ function propose({ db, u, p, now }) {
     const old = row.circle ? db.get('circles', row.circle) : null
     if (old) check(row.version === old.version, '配置版本冲突', 409)
     const settings = config(row.data, old ?? {})
+    if (old && row.data.policy)
+      settings.policy = config({ policy: { ...old.policy, ...row.data.policy } }, old).policy
     if (settings.background) asset(db, settings.background, u, 'image')
     return {
       circle: old?.id ?? id(),
@@ -59,6 +69,7 @@ function propose({ db, u, p, now }) {
   })
   check(new Set(changes.map((v) => v.circle)).size === changes.length, '同一圈子只能出现一次')
   validateChanges(db, changes)
+  if (p.preview === true) return { changes, preview: true }
   return db.put('reviews', {
     id: id(),
     author: u.id,
@@ -89,6 +100,7 @@ function decide({ db, u, p, now }) {
       c.blocks = (c.blocks ?? []).filter((b) => b.user !== c.owner)
       c.bans = c.bans.filter((b) => b.user !== c.owner)
       db.put('circles', c)
+      for (const uid of new Set([c.owner, ...c.admins])) notifyChange(db, c, uid, now, r.id)
       db.enqueue(c.id, 'announcement', { text: '圈子资料已更新' }, now)
       db.emit('catalog.changed', c.id, u.id, now, { version: c.version }, ['index'])
       db.log(now, u.id, 'apply', c.id, r.id)
@@ -101,6 +113,9 @@ function decide({ db, u, p, now }) {
     decided: now,
     note: str(p.note ?? '', 180, verdict === 'rejected' ? 1 : 0),
   })
+}
+function notifyChange(db, c, uid, now, key) {
+  db.enqueue(c.id, 'ownerNotice', { uid }, now, 'config-' + key + '-' + c.id + '-' + uid)
 }
 function members({ c, u, p, now }) {
   can(c.owner === u.id || staff(u))
@@ -191,6 +206,7 @@ function directory({ c, u, p, now, db }) {
 }
 export const globalCommands = {
   ...registry,
+  ...controls,
   propose,
   decide,
   callback(ctx) {

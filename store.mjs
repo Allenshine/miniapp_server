@@ -76,6 +76,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS certificates(id TEXT PRIMARY KEY, owner TEXT, purpose TEXT, expires INTEGER, used INTEGER);
       CREATE TABLE IF NOT EXISTS ranking(circle TEXT,version INTEGER,created INTEGER,refs TEXT,PRIMARY KEY(circle,version));
       CREATE TABLE IF NOT EXISTS ticks(role TEXT PRIMARY KEY,at INTEGER);
+      CREATE TABLE IF NOT EXISTS identities(uid TEXT PRIMARY KEY,alias TEXT UNIQUE,changed INTEGER,version INTEGER);
+      CREATE TABLE IF NOT EXISTS checkpoints(role TEXT PRIMARY KEY, stamp INTEGER);
       CREATE TABLE IF NOT EXISTS callbacks(id TEXT PRIMARY KEY,body TEXT,result TEXT);
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS circles(id TEXT PRIMARY KEY, data TEXT NOT NULL);

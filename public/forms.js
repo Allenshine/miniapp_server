@@ -192,6 +192,86 @@ export function formFor(s, arg) {
         }),
         '整批提审',
       )
+    case 'batchConfig':
+      return form(
+        '批量调整配置',
+        select('review', '投稿审核', { '': '保持原设置', yes: '开启', no: '关闭' }) +
+          field('window', '补签天数，留空不改', '', 'number', 'min="0" max="31"') +
+          picture('统一背景，留空不改') +
+          text('reason', '变更原因'),
+        'propose',
+        (x) => {
+          const data = {}
+          if (x.review) data.reviewPosts = x.review === 'yes'
+          if (x.window !== '') data.window = +x.window
+          if (x.file) data.background = x.file
+          if (!Object.keys(data).length) throw Error('请至少选择一项')
+          return { reason: x.reason, changes: arg.items.map((row) => ({ ...row, data })) }
+        },
+        '提交审核',
+      )
+    case 'policy': {
+      const v = c.config.policy
+      return form(
+        '推荐与权益策略',
+        field('exposure', '个性化排序比例（%）', v.exposure, 'number', 'required min="0" max="100"') +
+          field('prefix', '优先推荐数量', v.prefix, 'number') +
+          field('interval', '插卡间距', v.interval, 'number') +
+          field('monthlyCap', '任务每月总发卡上限，0 表示不限', v.monthlyCap, 'number') +
+          yes('hideAdmins', '向普通成员隐藏管理员身份', v.hideAdmins) +
+          text('reason', '变更原因'),
+        'propose',
+        (x) => ({
+          reason: x.reason,
+          changes: [
+            {
+              circle: c.id,
+              version: c.version,
+              data: {
+                policy: {
+                  ...v,
+                  exposure: +x.exposure,
+                  prefix: +x.prefix,
+                  interval: +x.interval,
+                  monthlyCap: +x.monthlyCap,
+                  hideAdmins: !!x.hideAdmins,
+                },
+              },
+            },
+          ],
+        }),
+        '提交审核',
+      )
+    }
+    case 'program': {
+      const p = c.programs.find((v) => v.key === id)
+      return form(
+        '子社群配置',
+        field('key', '编号', p?.key ?? '', 'text', p ? 'readonly' : 'required') +
+          field('name', '名称', p?.name) +
+          select('status', '状态', { draft: '草稿', live: '开放', offline: '下线' }, p?.status ?? 'draft') +
+          text('entities', '关联实体编号，每行一个', p?.entities.join('\n') ?? c.entity) +
+          '<fieldset><legend>关联任务</legend>' +
+          c.tasks.map((v) => yes('rule_' + v.id, v.name, p?.tasks.includes(v.id))).join('') +
+          '</fieldset>' +
+          (p ? yes('remove', '删除此子社群', false) : '') +
+          text('reason', '变更原因'),
+        'propose',
+        (x) => {
+          const programs = c.programs.filter((v) => v.key !== id)
+          if (!x.remove)
+            programs.push({
+              key: x.key,
+              name: x.name,
+              status: x.status,
+              entities: list(x.entities),
+              tasks: c.tasks.filter((v) => x['rule_' + v.id]).map((v) => v.id),
+            })
+          return { reason: x.reason, changes: [{ circle: c.id, version: c.version, data: { programs } }] }
+        },
+        '提交审核',
+      )
+    }
     case 'batchStatus':
       return form(
         '批量修改状态',
@@ -307,7 +387,8 @@ export function formFor(s, arg) {
             ? yes('auto', '自动佩戴', r.auto)
             : field('reward', '补签卡奖励', r.reward ?? 1, 'number')) +
           (key === 'tasks'
-            ? field('limit', '每月最多领取张数', r.limit ?? 5, 'number') +
+            ? field('minLikes', '投稿或视频的最低点赞数', r.minLikes ?? 0, 'number') +
+              field('limit', '每月最多领取张数', r.limit ?? 5, 'number') +
               yes('repeat', '每达标一次可重复领取', r.repeat)
             : ''),
         'rule',
@@ -319,6 +400,7 @@ export function formFor(s, arg) {
           threshold: +x.threshold,
           reward: x.reward ? +x.reward : undefined,
           limit: x.limit ? +x.limit : undefined,
+          minLikes: +(x.minLikes ?? 0),
           repeat: !!x.repeat,
           auto: !!x.auto,
         }),

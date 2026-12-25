@@ -354,3 +354,134 @@ test('discovery combines period chart and visible banners across distinct servic
   assert.deepEqual((await spans(res.trace)).map((v) => v.service).sort(), ['catalog', 'club', 'gateway'])
   await req('fan', 'board?period=future', undefined, 400)
 })
+
+test('approval preview, multi-circle configuration and program bindings survive full readback', async () => {
+  const circle = 'island-4'
+  const old = await req('ops', 'circles/' + circle)
+  const task = old.tasks[0].id
+  const program = { key: 'sub-41', name: '合影社', status: 'live', entities: [old.entity], tasks: [task] }
+  const policy = { hideAdmins: true, exposure: 100, prefix: 3, monthlyCap: 1 }
+  const changes = [
+    { circle, version: old.version, data: { programs: [program], policy } },
+    { circle: 'island-3', version: 1, data: { window: 12 } },
+  ]
+  const length = (await req('ops', 'home')).reviews.length
+  const preview = await write('ops', 'propose', { changes, preview: true })
+  assert.equal(preview.changes.length, 2)
+  assert.equal((await req('ops', 'home')).reviews.length, length)
+  const proposal = await write('ops', 'propose', { changes })
+  await write('lead', 'decide', { id: proposal.id, verdict: 'accepted' })
+  assert.equal((await req('fan', 'circles/island-3')).window, 12)
+  const fan = await req('fan', 'circles/' + circle)
+  assert.equal(fan.programs[0].name, program.name)
+  assert.equal(fan.programs[0].entities, undefined)
+  assert.deepEqual(fan.admins, [])
+  assert.equal(fan.members.find((v) => v.user === 'helper').role, '成员')
+  assert((await req('host', 'circles/' + circle)).admins.includes('helper'))
+  await write('ops', 'rule', { circle, list: 'tasks', id: task, remove: true }, 409)
+  await write(
+    'ops',
+    'propose',
+    {
+      changes: [
+        { circle, version: old.version + 1, data: { programs: [{ ...program, entities: ['missing'] }] } },
+      ],
+    },
+    409,
+  )
+  await req('lead', 'drain', {})
+  const inbox = await req('host', 'circles/' + circle + '/inbox')
+  assert.equal(inbox.items.filter((v) => v.message.includes('审核生效')).length, 1)
+})
+
+test('interests affect ordering only with opt-in, hidden candidates disappear, pinned preview stays public', async () => {
+  const circle = 'island-4'
+  const items = ['月球漫步', '月球相片', '春日'].map((body, i) => ({
+    kind: 'post',
+    reference: 'spring-' + i,
+    body,
+  }))
+  const [first, second, last] = await write('ops', 'candidates', { circle, items })
+  await write('fan', 'react', { circle, id: first.id, active: true })
+  const data = await req('fan', 'circles/' + circle + '/feed')
+  assert.equal(data.source, 'affinity')
+  assert.equal(data.items[0].data.id, second.id)
+  await write('host', 'moderate', { circle, mode: 'pin', id: last.id })
+  assert.equal((await req('fan', 'circles/' + circle + '/pinned')).items[0].id, last.id)
+  await write('host', 'moderate', { circle, mode: 'hide', id: last.id })
+  assert.equal((await req('fan', 'circles/' + circle + '/pinned')).total, 0)
+})
+
+test('monthly task pool caps multiple awards independently of an ordinary manual credit', async () => {
+  const circle = 'island-4'
+  const reward = await write('ops', 'rule', {
+    circle,
+    list: 'tasks',
+    name: '支持计划',
+    rule: 'support',
+    reward: 4,
+    threshold: 1,
+  })
+  await write('lead', 'supporter', { circle, user: 'fan', active: true })
+  const r = await write('fan', 'claim', { circle, list: 'tasks', id: reward.id })
+  assert.equal(r.amount, 1)
+  await write('fan', 'sign', { circle })
+  const original = (await req('fan', 'circles/' + circle)).tasks[0]
+  await write('fan', 'claim', { circle, list: 'tasks', id: original.id }, 409)
+})
+
+test('identity refresh is atomic, replay safe and invalidates stale references', async () => {
+  const headers = { 'idempotency-key': 'alias-refresh' }
+  const [a] = await req('fan', 'actions/rotate', {}, 200, headers)
+  assert.equal((await req('fan', 'actions/rotate', {}, 200, headers))[0].alias, a.alias)
+  await write('fan', 'rotate', { users: ['guest'] }, 403)
+  await req('guest', 'identity?alias=' + a.alias, undefined, 403)
+  const [b] = await write('lead', 'rotate', { users: ['fan'] })
+  assert.equal(b.version, a.version + 1)
+  assert.equal((await req('fan', 'identity')).alias, b.alias)
+  await req('lead', 'identity?alias=' + a.alias, undefined, 404)
+  assert.equal((await req('ops', 'identity?alias=' + b.alias)).uid, 'fan')
+})
+
+test('credit preview, conflict rollback, filtered history and scoped maintenance', async () => {
+  const row = { circle: 'island-1', user: 'fan', date: '2021-05-12', amount: 2, reference: 'card01' }
+  await write('ops', 'migrateCredits', { rows: [row] }, 403)
+  assert.equal((await write('lead', 'migrateCredits', { rows: [row] })).changes.length, 1)
+  await write('lead', 'migrateCredits', { rows: [row], apply: true })
+  await write(
+    'lead',
+    'migrateCredits',
+    {
+      rows: [
+        { ...row, reference: 'card02' },
+        { ...row, amount: 3 },
+      ],
+      apply: true,
+    },
+    409,
+  )
+  assert.equal((await write('lead', 'migrateCredits', { rows: [row] })).changes.length, 0)
+  const ledger = await req('fan', 'circles/island-1/ledger?direction=credit&month=2021-05')
+  assert.equal(ledger.total, 1)
+  assert.equal(ledger.items[0].reference, 'card01')
+  assert.equal((await req('fan', 'circles/island-1/ledger?direction=debit&month=2021-05')).total, 0)
+  const error = await send('fan', 'actions/cleanup', { ids: ['island-1'] })
+  assert.equal(error.body.code, 'DENIED')
+  assert.equal(error.body.trace, error.trace)
+  assert.equal((await write('lead', 'cleanup', { ids: ['island-1'] }))[0].expired, 0)
+})
+test('catch-up scheduling is deduplicated and rank versions never regress after retention', async () => {
+  const start = Date.now()
+  db.run("INSERT OR REPLACE INTO checkpoints VALUES('schedule',?)", start - 8 * 86400000)
+  const key = 'island-3'
+  const last = db.get('circles', key).rankVersion ?? 0
+  db.run('DELETE FROM ranking WHERE circle=?', key)
+  await write('lead', 'rebuild', { ids: [key] })
+  await req('lead', 'drain', {})
+  assert(db.get('circles', key).rankVersion > last)
+  const repairs = () => db.list('jobs').filter((v) => v.id.startsWith(key + '-repair-'))
+  assert.equal(repairs().length, 1)
+  await req('lead', 'drain', {})
+  assert.equal(repairs().length, 1)
+  assert.equal(repairs()[0].status, 'done')
+})

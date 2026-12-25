@@ -137,6 +137,12 @@ test('all advertised write actions complete over HTTP on independent processes',
     const before = await detail()
     assert(before.inbox.some((v) => v.message.includes('活动倒计时')))
     assert((await req('fan', 'circles/' + circle + '/overview')).live.some((v) => v.title === '开场'))
+    await fan('rotate')
+    await lead('migrateCredits', {
+      rows: [{ circle, user: 'fan', amount: 1, reference: 'credit-1', date: '2022-01-01' }],
+      apply: true,
+    })
+    await lead('cleanup', { ids: [circle], apply: true })
     await fan('read')
     assert.equal((await detail()).unread, 0)
     assert.equal(db.get('jobs', inbound.id).status, 'done')

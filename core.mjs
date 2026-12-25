@@ -102,6 +102,38 @@ export function undoAllowed(c, u, mark) {
   can(!mark || lead(u) || mark.side === band(c, u), '不能撤销另一管理端的操作')
 }
 export const types = ['音乐人', '团体', '影视', '兴趣', '主播']
+export function rollout(input = {}) {
+  check(input && typeof input === 'object' && !Array.isArray(input), '配置需为对象')
+  return {
+    exposure: num(input.exposure ?? 0, 0, 100),
+    prefix: num(input.prefix ?? 4, 1, 25),
+    interval: num(input.interval ?? 4, 1, 25),
+    start: num(input.start ?? 0, 0, 8640000000000000),
+    end: num(input.end ?? 8640000000000000, (input.start ?? 0) + 1, 8640000000000000),
+    hideAdmins: choose(input.hideAdmins ?? false, [true, false]),
+    monthlyCap: num(input.monthlyCap ?? 0, 0, 1000),
+  }
+}
+
+export function validatePrograms(rows) {
+  check(Array.isArray(rows) && rows.length <= 30, '子社群列表无效')
+  const result = rows.map((v) => {
+    check(v && typeof v === 'object', '无效社群')
+    const entities = strings(v.entities, 30, 64)
+    check(entities.length, '至少关联一个实体')
+    const tasks = strings(v.tasks ?? [], 50, 40)
+    return {
+      key: str(v.key, 64),
+      name: str(v.name, 60),
+      entities,
+      tasks,
+      status: choose(v.status ?? 'live', ['draft', 'live', 'offline']),
+    }
+  })
+  for (const col of ['key', 'name'])
+    check(new Set(result.map((r) => r[col])).size === result.length, '子社群重复', 409)
+  return result
+}
 export function config(data, base = {}) {
   check(data && typeof data === 'object' && !Array.isArray(data), '请填写圈子配置')
   const keys = [
@@ -118,6 +150,8 @@ export function config(data, base = {}) {
     'window',
     'reviewPosts',
     'background',
+    'policy',
+    'programs',
   ]
   check(
     Object.keys(data).every((k) => keys.includes(k)),
@@ -161,6 +195,8 @@ export function config(data, base = {}) {
     tabs,
     audience,
     window: num(a.window, 0, 31),
+    policy: rollout(a.policy),
+    programs: validatePrograms(a.programs ?? []),
     background: str(a.background, 32, 0),
     reviewPosts: a.reviewPosts,
   }

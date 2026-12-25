@@ -20,6 +20,8 @@ const catalog = [
   'link',
   'rebuild',
   'reconcile',
+  'migrateCredits',
+  'cleanup',
 ]
 export function entrypoint(u, request) {
   if (staff(u)) return 'operations'
@@ -73,6 +75,7 @@ async function forward(db, role, r, call, u) {
     }
     return { count, errors }
   }
+  if (r.kind === 'identity') return call('club')
   if (r.kind === 'board') return call('club')
   if (r.kind === 'highlights') {
     const [chart, banners] = await Promise.all([call('club', { ...r, kind: 'board' }), call('catalog')])
@@ -152,6 +155,16 @@ export async function handle(db, role, r, call, trace) {
     return call('catalog', r)
   }
   switch (r.kind) {
+    case 'identity': {
+      const alias = new URLSearchParams(r.query).get('alias')
+      if (alias) {
+        can(staff(u))
+        const item = db.one('SELECT * FROM identities WHERE alias=?', alias)
+        check(item, '标识无效', 404)
+        return item
+      }
+      return db.one('SELECT * FROM identities WHERE uid=?', u.id) ?? null
+    }
     case 'board':
       return db.read(() => boards(db, u, r))
     case 'highlights':

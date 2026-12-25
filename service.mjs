@@ -52,11 +52,18 @@ export function perform(db, u, op, p, nonce, now = Date.now()) {
     const output = (global ? globalCommands : commands)[op](ctx)
     if (ctx.c) {
       if (['rule', 'supporter'].includes(op)) for (const uid of ctx.c.members) unlock(ctx.c, uid, now)
-      if (['moderate', 'batchModerate', 'submit', 'react'].includes(op)) ctx.c.ranks = []
+      if (['moderate', 'batchModerate', 'submit', 'react', 'candidates'].includes(op)) ctx.c.ranks = []
       if (['directory', 'fanTitle', 'placement'].includes(op))
         db.emit('listing.changed', ctx.c.id, u.id, now, { op }, ['index'])
       if (['sign', 'joinSign', 'membership', 'claim', 'award', 'attendance', 'supporter'].includes(op))
-        db.emit('member.' + op, ctx.c.id, u.id, now, { user: p.user ?? output?.user ?? u.id }, ['recognize'])
+        db.emit(
+          'member.' + op,
+          ctx.c.id,
+          u.id,
+          now,
+          { user: op === 'award' || op === 'supporter' ? p.user : (output?.user ?? u.id) },
+          ['recognize'],
+        )
       if (['moderate', 'batchModerate', 'punish', 'members', 'vocabulary', 'restrict'].includes(op))
         db.emit(
           'policy.' + op,
@@ -89,14 +96,19 @@ export function perform(db, u, op, p, nonce, now = Date.now()) {
     return output
   })
 }
-function badgeProfile(c, uid) {
+function badgeProfile(c, uid, viewer) {
   const w = wallet(c, uid)
   return {
     user: uid,
     days: w.signs.length,
     points: total(w),
     worn: c.badges.find((b) => b.id === w.worn)?.name ?? null,
-    role: uid === c.owner ? '圈主' : c.admins.includes(uid) ? '管理员' : '成员',
+    role:
+      uid === c.owner
+        ? '圈主'
+        : c.admins.includes(uid) && (!c.policy?.hideAdmins || manager(c, viewer) || viewer.id === uid)
+          ? '管理员'
+          : '成员',
   }
 }
 function summary(c, u, now) {
@@ -164,7 +176,7 @@ function entryView(c, u, entry) {
     hidden: Boolean(hidden),
     ...(admin ? { pinSide: pin?.side, hideSide: hidden?.side } : {}),
     ...(admin || entry.user === u.id ? { reason } : {}),
-    profile: badgeProfile(c, entry.user),
+    profile: badgeProfile(c, entry.user, u),
   }
 }
 function allowed(c, u, e) {
@@ -198,6 +210,9 @@ export function readPart(db, u, key, now, period, role) {
   if (role === 'catalog')
     return {
       ...programme(c, u, now),
+      programs: (c.programs ?? [])
+        .filter((v) => staff(u) || v.status === 'live')
+        .map((v) => (staff(u) ? v : { key: v.key, name: v.name, tasks: v.tasks })),
       calendar: c.calendar
         .map(({ watchers = [], ...row }) => ({
           ...row,
@@ -231,8 +246,8 @@ export function readPart(db, u, key, now, period, role) {
     todayDate: day(now),
     window: c.window,
     reviewPosts: c.reviewPosts,
-    members: c.members.map((uid) => badgeProfile(c, uid)),
-    admins: c.admins,
+    members: c.members.map((uid) => badgeProfile(c, uid, u)),
+    admins: admin || !c.policy?.hideAdmins ? c.admins : [],
     period,
     badges: c.badges.map((b) => ({
       ...b,
@@ -274,6 +289,8 @@ export function resources(db, u, key, section, params, now = Date.now()) {
 export function selectView(d, u, section, params) {
   if (!section) return d
   const views = {
+    programs: d.programs,
+    pinned: d.entries.filter((e) => e.pinned && e.state === 'published' && !e.hidden),
     campaigns: d.campaigns,
     placements: d.placements,
     candidates: d.entries.filter((e) => e.reference),
@@ -298,6 +315,19 @@ export function selectView(d, u, section, params) {
     announcements: d.announcements,
     ...(d.managing ? { blocks: d.blocks, history: d.history, moderation: d.entries, keywords: d.words } : {}),
   }
+  if (section === 'ledger') {
+    const direction = choose(params.get('direction') ?? 'all', ['credit', 'debit', 'all'])
+    const period = params.get('month')
+    check(!period || /^\d{4}-(0[1-9]|1[012])$/.test(period), '月份无效')
+    views.ledger = views.ledger
+      .filter(
+        (v) =>
+          (!period || v.date.startsWith(period)) &&
+          (direction === 'all' || (direction === 'credit' ? v.amount > 0 : v.amount < 0)),
+      )
+      .sort((a, b) => b.date.localeCompare(a.date))
+  }
+  if (section === 'members') return d.members
   if (section === 'month') {
     const value = params.get('month') ?? d.todayDate.slice(0, 7)
     check(/^\d{4}-(0[1-9]|1[012])$/.test(value), '月份无效')
@@ -364,10 +394,15 @@ export function selectView(d, u, section, params) {
   check(Object.hasOwn(views, section), '资源不存在', 404)
   let rows = views[section]
   if (!Array.isArray(rows)) return rows
+  if (params.has('id') && section === 'programs')
+    return find(
+      rows.map((v) => ({ ...v, id: v.key })),
+      params.get('id'),
+    )
   if (params.has('id')) return find(rows, params.get('id'))
   if (params.has('q'))
     rows = rows.filter((r) =>
-      [r.name, r.body, r.title, r.user && account(r.user).name].some((t) =>
+      [r.name, r.key, r.user, r.body, r.title, r.user && account(r.user).name].some((t) =>
         t?.toLowerCase().includes(params.get('q').toLowerCase()),
       ),
     )

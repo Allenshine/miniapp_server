@@ -57,6 +57,12 @@ async function exercise(browser, base) {
     await page.waitForFunction((t) => document.querySelector('.tabs .active')?.innerText.startsWith(t), label)
   }
   await click('企划', page.locator('.tabs'))
+  await click('推荐与权益策略')
+  await page.locator('dialog input[name=exposure]').fill('70')
+  await click('取消')
+  await click('＋ 新建子社群')
+  await page.locator('dialog input[name=name]').fill('放映社')
+  await click('取消')
   await click('＋ 发布任务')
   await page.locator('dialog input[name=title]').fill('约定日')
   await click('确认')

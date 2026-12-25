@@ -17,6 +17,33 @@ function groups(c, u, now) {
   for (const v of c.campaigns ?? []) if (active(v, now)) add('campaign', v)
   return rows
 }
+// An opt-in local ranker. Affinity comes from text the viewer explicitly liked.
+function personal(c, u, entries, now) {
+  const cfg = c.policy
+  if (!cfg || now < cfg.start || now >= cfg.end) return []
+  let bucket = 0
+  for (const ch of c.id + '/' + u.id) bucket = (bucket * 31 + ch.codePointAt(0)) % 100
+  if (bucket >= cfg.exposure) return []
+  const tokens = (e) => {
+    const words = (e.title + ' ' + e.body).toLowerCase().match(/[\p{Script=Han}]|[\p{L}\d]+/gu) ?? []
+    return new Set(words)
+  }
+  const signals = new Map()
+  for (const e of entries.filter((v) => v.likes.includes(u.id)))
+    for (const word of tokens(e)) signals.set(word, 1 + (signals.get(word) ?? 0))
+  if (!signals.size) return []
+  return entries
+    .filter((e) => !e.parent && !e.likes.includes(u.id))
+    .map((e) => {
+      const words = tokens(e)
+      const score = [...words].reduce((s, t) => s + (signals.get(t) ?? 0), 0) / Math.sqrt(words.size || 1)
+      return { key: e.id, score }
+    })
+    .filter((v) => v.score > 0)
+    .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
+    .slice(0, cfg.prefix)
+    .map((v) => v.key)
+}
 function plan(c, u, now, mode, allowed) {
   const entries = c.entries.filter((e) => allowed.has('entry:' + e.id))
   const byDate = (a, b) => b.created - a.created || a.id.localeCompare(b.id)
@@ -32,8 +59,9 @@ function plan(c, u, now, mode, allowed) {
     return { refs: refs(entries.filter(filter[mode]).sort(byDate)), source: mode }
   }
   const priority = c.selection?.until > now ? c.selection.refs.filter((key) => allowed.has('entry:' + key)) : []
+  const matches = personal(c, u, entries, now)
   const baseline = c.ranks.length ? c.ranks : rankEntries(c, now)
-  const order = new Map([...new Set([...priority, ...baseline])].map((key, i) => [key, i]))
+  const order = new Map([...new Set([...priority, ...matches, ...baseline])].map((key, i) => [key, i]))
   const byWeight = (a, b) =>
     (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) ||
     Number(b.featured) - Number(a.featured) ||
@@ -49,14 +77,14 @@ function plan(c, u, now, mode, allowed) {
   }
   const out = refs(body)
   const cards = [...allowed.keys()].filter((k) => !k.startsWith('entry:') && !k.startsWith('placement:'))
-  cards.forEach((v, i) => out.splice(Math.min(out.length, 2 + i * 4), 0, v))
+  cards.forEach((v, i) => out.splice(Math.min(out.length, 2 + i * (c.policy?.interval ?? 4)), 0, v))
   for (const v of (c.placements ?? [])
     .filter((x) => allowed.has('placement:' + x.id))
     .sort((a, b) => b.position - a.position))
     out.splice(v.position, 0, 'placement:' + v.id)
   return {
     refs: [...refs(pinned), ...out],
-    source: priority.length ? 'editor' : c.ranks.length ? 'version' : 'fallback',
+    source: priority.length ? 'editor' : matches.length ? 'affinity' : c.ranks.length ? 'version' : 'fallback',
   }
 }
 export function snapshot(db, u, r) {

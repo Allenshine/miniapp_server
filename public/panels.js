@@ -444,6 +444,25 @@ export function panels(s) {
       }
       const permissions = ops || c.owner === u.id
       return (
+        (ops || c.programs?.length
+          ? block(
+              '子社群',
+              ops ? open('推荐与权益策略', 'policy') + open('＋ 新建子社群', 'program') : '',
+              rows(
+                ['名称', '关联任务', '操作'],
+                c.programs.map((v) => [
+                  h(v.name),
+                  c.tasks
+                    .filter((t) => v.tasks.includes(t.id))
+                    .map((t) => h(t.name))
+                    .join('、') || '—',
+                  ops
+                    ? open('编辑', 'program', { id: v.key }, 'link')
+                    : btn('查看奖励', 'tab', { x: '奖励' }, 'link'),
+                ]),
+              ),
+            )
+          : '') +
         block(
           '限时任务',
           ops ? open('＋ 发布任务', 'campaign', {}, 'primary') : '',

@@ -20,7 +20,24 @@ import { community, isPublished, rankEntries } from './community.mjs'
 import { activities, registrationView } from './activities.mjs'
 import { engagement, heat, leaderboard, claimInfo, streak, progress, total, unlock } from './engagement.mjs'
 
-const commands = { ...governance, ...community, ...activities, ...engagement }
+import { programs, programme } from './programs.mjs'
+const commands = {
+  ...programs,
+  joinSign(ctx) {
+    const result = governance.membership({ ...ctx, p: { mode: 'join' } })
+    const signed = wallet(ctx.c, ctx.u.id).signs.includes(day(ctx.now))
+    return {
+      ...result,
+      signed: true,
+      alreadySigned: signed,
+      ...(signed ? {} : engagement.sign({ ...ctx, p: {} })),
+    }
+  },
+  ...governance,
+  ...community,
+  ...activities,
+  ...engagement,
+}
 export const actions = [...Object.keys(globalCommands), ...Object.keys(commands)]
 export function perform(db, u, op, p, nonce, now = Date.now()) {
   check(actions.includes(op), '操作不存在', 404)
@@ -36,6 +53,35 @@ export function perform(db, u, op, p, nonce, now = Date.now()) {
     if (ctx.c) {
       if (['rule', 'supporter'].includes(op)) for (const uid of ctx.c.members) unlock(ctx.c, uid, now)
       if (['moderate', 'batchModerate', 'submit', 'react'].includes(op)) ctx.c.ranks = []
+      if (['directory', 'fanTitle', 'placement'].includes(op))
+        db.emit('listing.changed', ctx.c.id, u.id, now, { op }, ['index'])
+      if (['sign', 'joinSign', 'membership', 'claim', 'award', 'attendance', 'supporter'].includes(op))
+        db.emit('member.' + op, ctx.c.id, u.id, now, { user: p.user ?? output?.user ?? u.id }, ['recognize'])
+      if (['moderate', 'batchModerate', 'punish', 'members', 'vocabulary', 'restrict'].includes(op))
+        db.emit(
+          'policy.' + op,
+          ctx.c.id,
+          u.id,
+          now,
+          {
+            mode:
+              p.mode ??
+              (op === 'punish'
+                ? p.hours
+                  ? 'mute'
+                  : 'unmute'
+                : op === 'restrict'
+                  ? p.active
+                    ? 'block'
+                    : 'restore'
+                  : ''),
+            target: p.id ?? p.user ?? '',
+            ids: p.ids ?? [],
+            reason: p.reason ?? '',
+            hours: p.hours ?? null,
+          },
+          [],
+        )
       ctx.c.seq++
       db.put('circles', ctx.c)
     }
@@ -95,6 +141,9 @@ export function dashboard(db, u, now = Date.now()) {
     types: [...new Set(circles.map((c) => c.type))],
   }
   if (staff(u)) {
+    data.entities = db
+      .query('SELECT data FROM catalog_items ORDER BY rowid DESC')
+      .map((r) => JSON.parse(r.data))
     data.reviews = db.list('reviews')
     data.jobs = db
       .list('jobs')
@@ -125,41 +174,66 @@ function allowed(c, u, e) {
     (e.user === u.id && e.state !== 'removed' && !e.hidden && (!e.parent || isPublished(c, e)))
   )
 }
-export function circleData(db, u, key, now = Date.now(), period = 'week') {
+export const partitions = ['club', 'catalog', 'discussion', 'activities', 'groups']
+export function readPart(db, u, key, now, period, role) {
   const c = db.get('circles', key)
   can(visible(c, u))
-  const admin = manager(c, u),
-    w = wallet(c, u.id)
-  const ranks = c.ranks.length ? c.ranks : rankEntries(c, now)
-  const order = new Map(ranks.map((key, i) => [key, i]))
-  const entries = c.entries
-    .filter((e) => allowed(c, u, e) && e.state !== 'removed')
-    .map((e) => entryView(c, u, e))
-    .sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9) || b.created - a.created)
+  const admin = manager(c, u)
+  if (role === 'discussion') {
+    const ranks = c.ranks.length ? c.ranks : rankEntries(c, now)
+    const order = new Map(ranks.map((key, i) => [key, i]))
+    const entries = c.entries
+      .filter((e) => allowed(c, u, e) && e.state !== 'removed')
+      .map((e) => entryView(c, u, e))
+      .sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9) || b.created - a.created)
+    return {
+      entries,
+      stats: {
+        videos: entries.filter((e) => e.kind === 'video' && e.state === 'published' && !e.hidden).length,
+        comments: entries.filter((e) => e.parent && e.state === 'published' && !e.hidden).length,
+        submissions: entries.filter((e) => e.user === u.id && !e.parent).length,
+      },
+    }
+  }
+  if (role === 'catalog')
+    return {
+      ...programme(c, u, now),
+      calendar: c.calendar
+        .map(({ watchers = [], ...row }) => ({
+          ...row,
+          reserved: watchers.includes(u.id),
+          reservations: watchers.length,
+        }))
+        .sort((a, b) => a.when - b.when),
+      goods: c.goods.filter((v) => v.available || admin),
+
+      ...(staff(u) ? { config: config({}, c), supporters: c.supporters } : {}),
+    }
+  if (role === 'groups')
+    return {
+      groups: c.groups
+        .filter((g) => admin || g.status === 'live')
+        .map(({ ref, subscribers, ...g }) => ({
+          ...g,
+          ...(admin || subscribers.includes(u.id) ? { ref } : {}),
+          followers: subscribers.length,
+          following: subscribers.includes(u.id),
+        })),
+    }
+  if (role === 'activities')
+    return {
+      activities: c.activities.map((a) => registrationView(a, u.id, admin)),
+    }
+  check(role === 'club', '未知数据来源')
+  const w = wallet(c, u.id)
   const data = {
     ...summary(c, u, now),
+    todayDate: day(now),
     window: c.window,
     reviewPosts: c.reviewPosts,
     members: c.members.map((uid) => badgeProfile(c, uid)),
     admins: c.admins,
-    entries,
     period,
-    stats: {
-      videos: entries.filter((e) => e.kind === 'video' && e.state === 'published' && !e.hidden).length,
-      comments: entries.filter((e) => e.parent && e.state === 'published' && !e.hidden).length,
-      submissions: entries.filter((e) => e.user === u.id && !e.parent).length,
-    },
-    calendar: c.calendar.slice().sort((a, b) => a.when - b.when),
-    goods: c.goods.filter((v) => v.available || admin),
-    activities: c.activities.map((a) => registrationView(a, u.id, admin)),
-    groups: c.groups
-      .filter((g) => admin || g.status === 'live')
-      .map(({ ref, subscribers, ...g }) => ({
-        ...g,
-        ...(admin || subscribers.includes(u.id) ? { ref } : {}),
-        followers: subscribers.length,
-        following: subscribers.includes(u.id),
-      })),
     badges: c.badges.map((b) => ({
       ...b,
       progress: progress(c, u.id, b.rule, now),
@@ -180,17 +254,29 @@ export function circleData(db, u, key, now = Date.now(), period = 'week') {
   }
   if (admin) {
     data.words = c.words
-    if (staff(u)) {
-      data.config = config({}, c)
-      data.supporters = c.supporters
-    }
+    data.blocks = c.blocks ?? []
+    data.history = db
+      .query(
+        "SELECT topic,actor,at,body FROM signals WHERE circle=? AND topic LIKE 'policy.%' ORDER BY rowid DESC LIMIT 200",
+        c.id,
+      )
+      .map(({ body, ...event }) => ({ ...event, ...JSON.parse(body) }))
   }
   return data
 }
+export function circleData(db, u, key, now = Date.now(), period = 'week') {
+  return db.read(() => Object.assign({}, ...partitions.map((role) => readPart(db, u, key, now, period, role))))
+}
 export function resources(db, u, key, section, params, now = Date.now()) {
   const d = circleData(db, u, key, now, params.get('period') ?? 'week')
+  return selectView(d, u, section, params)
+}
+export function selectView(d, u, section, params) {
   if (!section) return d
   const views = {
+    campaigns: d.campaigns,
+    placements: d.placements,
+    candidates: d.entries.filter((e) => e.reference),
     posts: d.entries.filter((v) => !v.parent),
     discussion: d.entries.filter((v) => v.parent),
     news: d.entries.filter((v) => ['news', 'appearance'].includes(v.kind)),
@@ -210,8 +296,39 @@ export function resources(db, u, key, section, params, now = Date.now()) {
     admins: d.members.filter((m) => m.role !== '成员'),
     bans: d.bans,
     announcements: d.announcements,
-    ...(d.managing ? { moderation: d.entries, keywords: d.words } : {}),
+    ...(d.managing ? { blocks: d.blocks, history: d.history, moderation: d.entries, keywords: d.words } : {}),
   }
+  if (section === 'month') {
+    const value = params.get('month') ?? d.todayDate.slice(0, 7)
+    check(/^\d{4}-(0[1-9]|1[012])$/.test(value), '月份无效')
+    const [year, m] = value.split('-').map(Number)
+    const days = new Date(Date.UTC(year, m, 0)).getUTCDate()
+    return Array.from({ length: days }, (_, i) => {
+      const date = value + '-' + String(i + 1).padStart(2, '0')
+      const delta = (Date.parse(d.todayDate) - Date.parse(date)) / 86400000
+      return {
+        date,
+        signed: d.wallet.signs.includes(date),
+        makeup: d.wallet.ledger.some((v) => v.target === date),
+        eligible:
+          d.joined && delta > 0 && delta <= d.window && d.wallet.balance > 0 && !d.wallet.signs.includes(date),
+        events: d.calendar.filter((v) => day(v.when) === date),
+      }
+    })
+  }
+  if (section === 'manage') {
+    can(d.managing)
+    return {
+      admins: d.admins,
+      owner: d.owner,
+      switches: d.switches,
+      pending: d.pending,
+      bans: d.bans,
+      config: d.config,
+      stats: d.stats,
+    }
+  }
+  if (section === 'options') return find(d.activities, params.get('id')).options ?? []
   if (section === 'settings')
     return { tabs: d.tabs, fanName: d.fanName, theme: d.color, background: d.background, window: d.window }
   if (section === 'myGroups') return d.groups.filter((g) => g.following)

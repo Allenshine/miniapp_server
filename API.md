@@ -1,6 +1,6 @@
 # Orbit HTTP 接口
 
-服务默认在 `http://127.0.0.1:4180` 运行。除附件和分享图，响应使用 JSON。时间戳单位为毫秒，业务日期为 UTC+8 的 `YYYY-MM-DD`。
+服务默认在 `http://127.0.0.1:4180` 运行。除附件、签到二维码和分享图，响应使用 JSON。时间戳单位为毫秒，业务日期为 UTC+8 的 `YYYY-MM-DD`。
 
 ## 本地演示
 
@@ -45,7 +45,7 @@ rm "$jar"
 
 ## 写操作
 
-通过 `POST /api/actions/{命令}` 提交 JSON。除 propose、decide、retry，均需要 `circle`。写入支持 `Idempotency-Key` 请求头，按用户隔离。相同请求编号用于不同操作或请求体返回 409。幂等仅对同一 JSON 序列化顺序生效。
+通过 `POST /api/actions/{命令}` 提交 JSON。除 propose、decide、callback、retry、entity、receive、rebuild、reconcile，均需要 `circle`。写入支持 `Idempotency-Key` 请求头，按用户隔离。相同请求编号用于不同操作或请求体返回 409。幂等仅对同一 JSON 序列化顺序生效。
 
 | 命令 | 参数 |
 |---|---|
@@ -58,8 +58,8 @@ rm "$jar"
 | `sign`、`wear` | 可选补签 date，或勋章 id（null 表示摘下） |
 | `rule` | list 为 badges、tasks、benefits，指定 name、threshold、rule、reward、limit、repeat、auto 中的相关字段。带 id 更新，remove 为 true 时删除 |
 | `award`、`claim` | 发卡传 user、reference、amount、reason。领取传 list 和规则 id |
-| `event` | name、start、end、capacity，可选 fields 数组、review、deadline、description、cover、venue。编辑带 id，取消传 id 和 cancel |
-| `register`、`auditRegistration`、`attendance` | 均传活动 id。报名传 answers 数组，取消传 cancel。审核传 registration 和 verdict，核销传 ticket |
+| `event` | name、start、end、capacity，可选 fields 数组、options 选项二维数组、material 附件类型、review、deadline、description、cover、venue。编辑带 id，取消传 id 和 cancel |
+| `register`、`auditRegistration`、`attendance` | 均传活动 id。报名传 answers 数组，需要附件时传 material 文件编号，取消传 cancel。审核传 registration 和 verdict，核销传 ticket |
 | `group` | mode 为 bind 时传 name 和 ref。其余模式带 id，支持 approve、reject、follow、unfollow、unbind |
 | `directory` | list 为 calendar 或 goods。传 title、details 和 when 或 price（分）、available。支持 id 与 remove |
 | `announce`、`read` | text 和可选 when，或传消息 id 标记已读，省略 id 标记全部 |
@@ -70,3 +70,38 @@ rm "$jar"
 `POST /api/images` 和 `POST /api/clips` 使用文件原始字节及对应 Content-Type。图片支持 PNG、JPEG、WebP，媒体支持 MP4、WebM、MP3、WAV、M4A。用返回的 id 作为 media 或 attachment。读取时在路径后追加 `/{id}`，音视频支持单段 Range 请求。
 
 错误体为 `{"error":"原因"}`。常见状态码为 400 参数错误、401 会话失效、403 无权限、404 资源不存在、409 状态冲突、413 文件过大、415 类型错误和 416 分段范围错误。
+
+
+## 聚合、分页和运维
+
+| GET 路径 | 含义 |
+|---|---|
+| `/api/board?period=week&type=兴趣` | 跨圈周期榜，支持 day、week、month、all |
+| `/api/highlights?period=week` | 已加入、推荐、榜单、有效横幅 |
+| `/api/videos?ids=island-1,island-2` | 逐圈返回可见视频，每圈最多 20 条 |
+| `/api/entities?q=北` | 运营查询实体及关联圈子 |
+| `/api/search?q=周末` | 搜索圈子、已上架商品与日程，索引异步刷新 |
+| `/api/system?trace=编号` | 仅运营。进程、最近事件、后台执行时间、调用记录。请求编号见登录后的 X-Trace-Id 响应头 |
+
+另有以下 `/api/circles/{circle}/{section}` 查询。
+
+- `feed?mode=mixed&limit=10` 返回 items 和 next。将 next 作为 cursor 请求下一页，保持 mode 不变。mode 可取 mixed、latest、discussion、video、host、mine。快照 15 分钟内有效，限同一用户和圈子，失效返回 410。翻页时可能跳过已隐藏的内容。
+- `overview` 汇总资讯、音乐、直播展示位、专辑、日程和权益。`metrics?month=2026-01` 查询月投稿统计。`month?month=2026-01` 返回逐日日历。`manage`、`blocks`、`history` 需管理权限。
+- `campaigns`、`placements`、`candidates` 返回任务、展示位、批量候选内容。`options?id=活动编号` 返回报名选项。`pass?id=活动编号` 只向已通过且未核销的本人返回二维码 SVG。
+
+## 更多写命令
+
+| 命令 | 参数及行为 |
+|---|---|
+| `callback` | 运营审批回调。传申请 id、instance、task、唯一 delivery、verdict，拒绝需 note。重复投递返回原结果，内容冲突返回 409 |
+| `joinSign` | 加入并签到，同一天重复请求不重复加分 |
+| `restrict`、`switches` | 限制访问传 user、active 和 reason。发言设置传 key 为 posting 或 commenting 及 enabled |
+| `campaign`、`redeem` | 企划传 title、start、end、capacity、reward、threshold、goal。goal 可取 sign、post、both、support、heat。领取传企划 id。已领取的活动仅可用 id 和 disabled 切换开关 |
+| `placement` | title、start、end、kind，可选 details、position、audience。类型包括 live、banner、album、highlight、recommendation。受众为 all、joined 或 supporters。传 id 和 disabled 切换开关 |
+| `reserve`、`ticket` | 日程 id 和 active 预约或取消。活动 id 换发五分钟有效的新凭证，原码作废 |
+| `entity`、`link` | 录入实体传 id、name、type。关联或解除传实体 id 和 active |
+| `candidates`、`curate` | 导入 items 数组，每项含 reference、kind、body 和可选 title。推荐顺序传内容编号数组 items 和失效时间 until |
+| `receive` | 按实体分发，传 entity、source、sourceId、user、body，回复可按圈子指定 parents。相同事件编号与内容复用原回执 |
+| `rebuild`、`reconcile` | 主管传 ids 触发重算。历史校验传 rows，每项有 circle、user、signs 日期数组。默认预览，apply 为 true 时仅补缺失的成员关系和签到 |
+
+`POST /api/uploads` 提交 `{"purpose":"image"}` 或 `{"purpose":"clip"}`。浏览器向返回的 path 上传文件时以 X-Upload-Key 传 key。授权绑定用户、文件类别，五分钟内一次有效。保留旧版已登录用户直接上传接口。活动 material 可选 none、image、video 或 audio。报名时使用本人的素材。仅提交者、活动管理者和运营可读取仅用于报名的素材。

@@ -43,16 +43,35 @@ function event({ c, u, p, now, db }) {
     venue: str(p.venue ?? '', 70, 0),
     cover,
   }
+  data.material = choose(p.material ?? old?.material ?? 'none', ['none', 'image', 'video', 'audio'])
+  if (old?.registrations.length) check((old.material ?? 'none') === data.material, '已有报名，不能修改附件要求')
+  const options = p.options ?? old?.options ?? []
+  check(Array.isArray(options) && options.length <= data.fields.length, '请检查报名选项数量')
+  data.options = options.map((v) => strings(v, 30, 80))
   if (old) {
+    if (old.registrations.length)
+      check(JSON.stringify(old.options ?? []) === JSON.stringify(data.options), '已有报名，不能修改报名选项')
     check(data.capacity >= filled(old), '名额少于已通过人数', 409)
     if (old.registrations.length)
       check(JSON.stringify(data.fields) === JSON.stringify(old.fields), '已有报名，不能修改报名表字段')
     Object.assign(old, data)
+    enqueueEvent(db, c, old, now)
     return { id: old.id }
   }
   const a = { id: id(), creator: u.id, ...data, registrations: [], cancelled: null }
   c.activities.push(a)
+  enqueueEvent(db, c, a, now)
   return { id: a.id }
+}
+export function enqueueEvent(db, c, a, now) {
+  if (a.cancelled || a.end <= now) return
+  db.enqueue(
+    c.id,
+    'opening',
+    { event: a.id, start: a.start },
+    Math.max(now, a.start - 1800000),
+    'opening-' + a.id + '-' + a.start,
+  )
 }
 export function registrationView(a, uid, owner) {
   const registrations = a.registrations
@@ -83,11 +102,19 @@ function register(ctx) {
   check(!previous || ['rejected', 'cancelled'].includes(previous.state), '请勿重复报名', 409)
   check(filled(a) < a.capacity, '活动名额已满', 409)
   const answers = p.answers ?? []
+  let material
+  if (a.material && a.material !== 'none') {
+    material = str(p.material, 40)
+    asset(ctx.db, material, u, a.material)
+    const item = ctx.db.one('SELECT owner FROM artwork WHERE id=?', material)
+    can(item.owner === u.id)
+  }
   check(Array.isArray(answers) && answers.length === a.fields.length, '请完整填写报名表')
   const r = {
     id: id(),
     user: u.id,
-    answers: answers.map((v) => str(v, 160)),
+    ...(material ? { material } : {}),
+    answers: answers.map((v, i) => (a.options?.[i]?.length ? choose(str(v, 160), a.options[i]) : str(v, 160))),
     time: now,
     state: a.review ? 'pending' : 'accepted',
     ticket: id(),
@@ -95,6 +122,7 @@ function register(ctx) {
   }
   if (previous) a.registrations.splice(a.registrations.indexOf(previous), 1)
   a.registrations.push(r)
+  ctx.db.emit('registration.created', c.id, u.id, now, { id: a.id, registration: r.id }, ['registration'])
   notify(c, u.id, a.name + (a.review ? ' 已提交报名' : ' 报名成功'), now)
   return { id: r.id, state: r.state }
 }
@@ -117,10 +145,22 @@ function attendance({ c, u, p, now, db }) {
   const r = a.registrations.find((v) => v.ticket === ticket && v.state === 'accepted')
   check(r, '凭证无效', 404)
   check(!r.checked, '凭证已核销', 409)
+  check(!r.expires || r.expires > now, '凭证已过期，请刷新', 410)
   r.checked = now
   score(c, r.user, now, 'event', 15, 'event:' + a.id)
   notify(c, r.user, a.name + ' 签到成功', now)
   db.enqueue(c.id, 'recognize', { user: r.user }, now)
   return { user: r.user }
 }
-export const activities = { event, register, auditRegistration, attendance }
+function ticket(ctx) {
+  requireMember(ctx)
+  const { u, p, c, now } = ctx
+  const a = find(c.activities, p.id)
+  check(!a.cancelled && now < a.end, '活动已结束')
+  const r = a.registrations.find((v) => v.user === u.id && v.state === 'accepted')
+  can(r && !r.checked)
+  r.ticket = id()
+  r.expires = Math.min(now + 300000, a.end)
+  return { ticket: r.ticket, expires: r.expires }
+}
+export const activities = { ticket, event, register, auditRegistration, attendance }

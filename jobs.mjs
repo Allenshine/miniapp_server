@@ -1,12 +1,33 @@
-import { account, notify, day, find } from './core.mjs'
+import { account, notify, day, find, id } from './core.mjs'
 import { processImport, rankEntries, isPublished } from './community.mjs'
+import { enqueueEvent } from './activities.mjs'
 import { unlock, heat } from './engagement.mjs'
 
+const assignments = {
+  sorter: ['rank'],
+  delivery: ['announcement', 'reply', 'appointment', 'opening', 'registration'],
+  bridge: ['group', 'ingest'],
+  rewards: ['daily', 'weekly', 'reminder', 'recognize'],
+  indexer: ['index'],
+}
+export const workerRoles = ['scheduler', ...Object.keys(assignments)]
+export function tick(db, role, now) {
+  let result = { count: 0, errors: 0 }
+  if (role === 'scheduler') db.tx(() => scheduled(db, now))
+  else result = drain(db, now, false, role)
+  db.run('INSERT OR REPLACE INTO ticks VALUES(?,?)', role, now)
+  return result
+}
 function scheduled(db, now) {
+  db.run('DELETE FROM snapshots WHERE expires<=?', now)
+  db.run('DELETE FROM certificates WHERE expires<=?', now)
+  db.run('DELETE FROM spans WHERE seq<(SELECT MAX(seq)-10000 FROM spans)')
+  db.run('DELETE FROM ranking WHERE created<?', now - 7 * 86400000)
   db.run('DELETE FROM accounts WHERE expiry<=?', now)
   const hour = Math.floor(now / 3600000)
   for (const c of db.list('circles')) {
     db.enqueue(c.id, 'rank', {}, now, c.id + '-rank-' + hour)
+    for (const a of c.activities) enqueueEvent(db, c, a, now)
     db.enqueue(c.id, 'daily', {}, now, c.id + '-daily-' + day(now))
     if (new Date(now + 28800000).getUTCDay() === 0)
       db.enqueue(c.id, 'weekly', {}, now, c.id + '-weekly-' + day(now))
@@ -37,9 +58,38 @@ function consume(db, job, now) {
           if (!c.wallets[uid]?.signs.includes(day(now)))
             notify(c, uid, '今天还没有签到，记得来' + c.name + '打卡', now, job.id)
       break
-    case 'rank':
-      c.ranks = rankEntries(c, now)
+    case 'index': {
+      db.index(c)
+      return
+    }
+    case 'registration': {
+      const a = c.activities.find((v) => v.id === p.id)
+      if (!a || a.cancelled || !a.registrations.some((v) => v.id === p.registration && v.state === 'pending'))
+        return
+      for (const uid of new Set([c.owner, ...c.admins])) notify(c, uid, '待审核的报名 · ' + a.name, now, job.id)
       break
+    }
+    case 'opening': {
+      const a = c.activities.find((v) => v.id === p.event)
+      if (!a || a.cancelled || a.start !== p.start || a.end <= now) return
+      for (const r of a.registrations)
+        if (r.state === 'accepted' && !r.checked) notify(c, r.user, '活动提醒 · ' + a.name, now, job.id)
+      break
+    }
+    case 'appointment': {
+      const slot = c.calendar.find((v) => v.id === p.id)
+      if (!slot || slot.when !== p.when || slot.when <= now || c.status !== 'live') return
+      for (const uid of slot.watchers ?? [])
+        if (c.members.includes(uid)) notify(c, uid, '即将开始 · ' + slot.title, now, job.id)
+      break
+    }
+    case 'rank': {
+      c.ranks = rankEntries(c, now)
+      const version = db.one('SELECT COALESCE(MAX(version),0)+1 AS n FROM ranking WHERE circle=?', c.id).n
+      db.run('INSERT INTO ranking VALUES(?,?,?,?)', c.id, version, now, JSON.stringify(c.ranks))
+      c.rankVersion = version
+      break
+    }
     case 'group': {
       const g = c.groups.find((v) => v.id === p.id)
       if (g) {
@@ -70,21 +120,28 @@ function consume(db, job, now) {
   }
   db.put('circles', c)
 }
-export function drain(db, now = Date.now(), schedule = false) {
+export function drain(db, now = Date.now(), schedule = false, role = null) {
   if (schedule) db.tx(() => scheduled(db, now))
   let count = 0,
     errors = 0
   for (let pass = 0; pass < 4; pass++) {
+    const types = assignments[role] ?? []
+    const filter = role ? "AND json_extract(data,'$.type') IN (" + types.map(() => '?').join(',') + ')' : ''
     const due = db.query(
       `SELECT id FROM jobs WHERE json_extract(data,'$.status')='waiting'
-      AND json_extract(data,'$.due')<=? ORDER BY rowid LIMIT 100`,
+      AND json_extract(data,'$.due')<=? ${filter} ORDER BY rowid LIMIT 100`,
       now,
+      ...types,
     )
     if (!due.length) break
     for (const row of due) {
       db.tx(() => {
         const job = db.get('jobs', row.id)
         if (job.status !== 'waiting' || job.due > now) return
+        const before = db.trace,
+          started = Date.now()
+        db.trace = job.trace ?? before ?? id()
+        job.trace = db.trace
         job.tries++
         db.db.exec('SAVEPOINT delivery')
         try {
@@ -101,6 +158,19 @@ export function drain(db, now = Date.now(), schedule = false) {
           errors++
         } finally {
           db.db.exec('RELEASE delivery')
+          const trace = db.trace
+          db.trace = before
+          db.span(
+            trace,
+            'system',
+            'queue',
+            role ?? 'local',
+            job.type,
+            process.pid,
+            started,
+            Date.now() - started,
+            job.error ? 500 : 200,
+          )
         }
         db.put('jobs', job)
       })

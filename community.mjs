@@ -25,8 +25,14 @@ function deliver(ctx, e) {
     score(c, e.user, now, e.parent ? 'comment' : 'post', e.parent ? 2 : 10, e.id)
     db.enqueue(c.id, 'recognize', { user: e.user }, now)
   }
-  if (e.parent) db.enqueue(c.id, 'reply', { entry: e.id }, now)
-  db.enqueue(c.id, 'rank', {}, now)
+  db.emit(
+    e.parent ? 'reply.created' : 'entry.created',
+    c.id,
+    e.user,
+    now,
+    { entry: e.id },
+    e.parent ? ['rank', 'reply'] : ['rank'],
+  )
 }
 export function isPublished(c, e) {
   if (e.state !== 'published' || e.hidden) return false
@@ -39,6 +45,8 @@ function submit(ctx) {
   const kind = choose(p.kind, ['post', 'video', 'news', 'comment', 'song', 'appearance'])
   if (kind === 'news' || kind === 'appearance') can(manager(c, u))
   else if (!staff(u)) requireMember(ctx)
+  if (!manager(c, u))
+    can(c.switches?.[kind === 'comment' ? 'commenting' : 'posting'] !== false, '圈主已暂停此功能')
   if (kind === 'comment') {
     const parent = find(c.entries, p.parent)
     check(!parent.parent && isPublished(c, parent), '当前内容不可评论')
@@ -202,6 +210,24 @@ export const community = {
   moderate,
   group,
   ingest,
+  candidates(ctx) {
+    can(staff(ctx.u))
+    const { items } = ctx.p
+    check(Array.isArray(items) && items.length && items.length <= 100, '请提交 1 至 100 条候选内容')
+    return items.map((row) => {
+      check(row && typeof row === 'object', '候选格式无效')
+      const ref = str(row.reference, 70)
+      const old = ctx.c.entries.find((e) => e.reference === ref)
+      if (old) {
+        check(old.kind === row.kind && old.body === cleanContent(ctx.c, row.body), '候选内容冲突', 409)
+        return { id: old.id, created: false }
+      }
+      choose(row.kind, ['post', 'news', 'video', 'song', 'appearance'])
+      const next = submit({ ...ctx, p: row })
+      next.reference = ref
+      return { id: next.id, created: true }
+    })
+  },
   batchModerate(ctx) {
     const { p } = ctx
     check(Array.isArray(p.ids) && p.ids.length && p.ids.length <= 100, '请选中 1 至 100 条内容')

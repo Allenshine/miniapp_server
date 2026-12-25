@@ -1,5 +1,6 @@
 import {
   account,
+  cleanContent,
   staff,
   lead,
   manager,
@@ -20,6 +21,8 @@ import {
   find,
 } from './core.mjs'
 
+import { enqueueReminder } from './programs.mjs'
+import { registry } from './registry.mjs'
 function verify(rows) {
   for (const key of ['name', 'entity']) {
     const values = rows.map((row) => row[key].normalize('NFKC').toLowerCase())
@@ -59,6 +62,8 @@ function propose({ db, u, p, now }) {
   return db.put('reviews', {
     id: id(),
     author: u.id,
+    instance: id(),
+    task: id(),
     changes,
     state: 'pending',
     created: now,
@@ -81,9 +86,11 @@ function decide({ db, u, p, now }) {
       Object.assign(c, change.settings, { updated: now, version: change.version + 1 })
       c.admins = c.admins.filter((v) => v !== c.owner)
       if (!c.members.includes(c.owner)) c.members.push(c.owner)
+      c.blocks = (c.blocks ?? []).filter((b) => b.user !== c.owner)
       c.bans = c.bans.filter((b) => b.user !== c.owner)
       db.put('circles', c)
       db.enqueue(c.id, 'announcement', { text: '圈子资料已更新' }, now)
+      db.emit('catalog.changed', c.id, u.id, now, { version: c.version }, ['index'])
       db.log(now, u.id, 'apply', c.id, r.id)
     }
   }
@@ -100,6 +107,7 @@ function members({ c, u, p, now }) {
   const target = account(p.user)
   check(
     c.members.includes(target.id) &&
+      !c.blocks?.some((b) => b.user === target.id) &&
       !c.bans.some((b) => b.user === target.id && b.until > now) &&
       !staff(target) &&
       target.id !== c.owner,
@@ -152,6 +160,7 @@ function membership({ c, u, p, now, db }) {
   can(c.owner !== u.id, '请先移交圈主身份')
   c.members = c.members.filter((v) => v !== u.id)
   c.admins = c.admins.filter((v) => v !== u.id)
+  for (const item of c.calendar) if (item.watchers) item.watchers = item.watchers.filter((v) => v !== u.id)
   for (const group of c.groups) {
     if (group.subscribers.includes(u.id)) {
       group.subscribers = group.subscribers.filter((v) => v !== u.id)
@@ -160,7 +169,7 @@ function membership({ c, u, p, now, db }) {
   }
   return { joined: false }
 }
-function directory({ c, u, p, now }) {
+function directory({ c, u, p, now, db }) {
   can(staff(u))
   const list = choose(p.list, ['calendar', 'goods'])
   const arr = c[list]
@@ -176,12 +185,30 @@ function directory({ c, u, p, now }) {
   }
   if (p.id) Object.assign(find(arr, p.id), row)
   else arr.push(row)
+  if (list === 'calendar') enqueueReminder(db, c, find(arr, row.id), now)
   c.updated = now
   return row
 }
 export const globalCommands = {
+  ...registry,
   propose,
   decide,
+  callback(ctx) {
+    const { db, p, u } = ctx
+    can(staff(u))
+    const key = str(p.delivery, 96),
+      body = JSON.stringify([u.id, p.id, p.instance, p.task, p.verdict, p.note ?? ''])
+    const old = db.one('SELECT * FROM callbacks WHERE id=?', key)
+    if (old) {
+      check(old.body === body, '回调内容冲突', 409)
+      return JSON.parse(old.result)
+    }
+    const review = db.get('reviews', p.id)
+    check(review.instance && p.instance === review.instance && p.task === review.task, '审批任务不匹配', 409)
+    const result = decide(ctx)
+    db.run('INSERT INTO callbacks VALUES(?,?,?)', key, body, JSON.stringify(result))
+    return result
+  },
   retry({ db, u, p, now }) {
     can(lead(u))
     const job = db.get('jobs', p.id)
@@ -192,6 +219,19 @@ export const globalCommands = {
 export const governance = {
   members,
   punish,
+  restrict({ c, u, p, now }) {
+    can(manager(c, u))
+    const target = account(p.user)
+    can(c.members.includes(target.id) && !manager(c, target))
+    const current = c.blocks?.find((v) => v.user === target.id)
+    if (current) undoAllowed(c, u, current)
+    const block = choose(p.active, [true, false])
+    check(!!current !== block, '限制状态无变化', 409)
+    c.blocks = (c.blocks ?? []).filter((v) => v.user !== target.id)
+    if (block)
+      c.blocks.push({ user: target.id, at: now, actor: u.id, side: band(c, u), reason: str(p.reason, 120) })
+    return { blocked: block }
+  },
   membership,
   directory,
   vocabulary({ c, u, p }) {
@@ -200,7 +240,7 @@ export const governance = {
   },
   fanTitle({ c, u, p, now }) {
     can(manager(c, u))
-    c.fanName = str(p.name, 16)
+    c.fanName = cleanContent(c, p.name, 16)
     c.version++
     c.updated = now
   },

@@ -28,6 +28,83 @@ export function formFor(s, arg) {
   const form = (title, html, op, build = (x) => x, save = '确认') => ({ title, html, op, build, save })
   const roleNames = Object.fromEntries(home.accounts.filter((v) => v.role === 'fan').map((x) => [x.id, x.name]))
   switch (kind) {
+    case 'entity':
+      return form(
+        '录入实体',
+        field('id', '实体编号') +
+          field('name', '名称') +
+          select('type', '类型', options(['音乐人', '团体', '影视', '兴趣', '主播'])),
+        'entity',
+      )
+    case 'campaign':
+    case 'placement': {
+      const task = kind === 'campaign'
+      return form(
+        task ? '发布限时任务' : '新增展示位',
+        field('title', '标题') +
+          date('start', '开始时间（北京）', now) +
+          date('end', '结束时间（北京）', now + 7 * 86400000) +
+          (task
+            ? select('goal', '达成条件', {
+                sign: '累计签到',
+                post: '发布内容',
+                both: '签到和发布',
+                heat: '热度',
+                support: '支持者',
+              }) +
+              field('threshold', '目标', 1, 'number') +
+              field('capacity', '名额', 100, 'number') +
+              field('reward', '奖品（补签卡）', 1, 'number')
+            : select('kind', '展示类型', {
+                live: '直播',
+                banner: '横幅',
+                album: '专辑',
+                highlight: '精选',
+                recommendation: '推荐',
+              }) +
+              select('audience', '可见范围', { all: '全体', joined: '圈内成员', supporters: '支持者' }) +
+              field('position', '从第几项开始插入（从 0 起）', 0, 'number') +
+              text('details', '说明')),
+        kind,
+        (x) => ({
+          ...x,
+          start: parse(x.start),
+          end: parse(x.end),
+          ...(task
+            ? { threshold: +x.threshold, capacity: +x.capacity, reward: +x.reward }
+            : { position: +x.position }),
+        }),
+      )
+    }
+    case 'curate':
+      return form(
+        '推荐顺序',
+        text(
+          'items',
+          '按顺序填写内容编号，每行一个',
+          c.entries
+            .filter((v) => v.state === 'published' && !v.hidden)
+            .map((v) => v.id)
+            .join('\n'),
+        ) + date('until', '生效至（北京）', now + 86400000),
+        'curate',
+        (x) => ({ items: list(x.items), until: parse(x.until) }),
+      )
+    case 'candidates':
+      return form(
+        '导入候选动态',
+        text('items', '每行输入一个外部编号和正文，以空格分隔'),
+        'candidates',
+        (x) => ({
+          items: x.items
+            .trim()
+            .split(/\n+/)
+            .map((line) => {
+              const [reference, ...words] = line.trim().split(/\s+/)
+              return { reference, body: words.join(' '), kind: 'post' }
+            }),
+        }),
+      )
     case 'circle': {
       const current = arg.original ?? {},
         data = current.config ?? {
@@ -43,7 +120,10 @@ export function formFor(s, arg) {
       return form(
         current.id ? '编辑圈子' : '新建圈子',
         field('name', '圈子名称', data.name) +
-          field('entity', '关联实体编号', data.entity) +
+          field('entity', '关联实体编号', data.entity, 'text', 'required list="directory"') +
+          '<datalist id="directory">' +
+          home.entities.map((v) => '<option value="' + h(v.id) + '">' + h(v.name) + '</option>').join('') +
+          '</datalist>' +
           select('type', '类型', options(['音乐人', '团体', '影视', '兴趣', '主播']), data.type) +
           select('status', '可见状态', options(['live', 'limited', 'offline']), data.status) +
           select('owner', '圈主', roleNames, data.owner) +
@@ -149,6 +229,12 @@ export function formFor(s, arg) {
         'award',
         (x) => ({ ...x, amount: +x.amount, user }),
       )
+    case 'restrict':
+      return form('禁止访问当前圈子', text('reason', '原因'), 'restrict', (x) => ({
+        user,
+        active: true,
+        reason: x.reason,
+      }))
     case 'ban':
       return form(
         '禁言成员',
@@ -270,7 +356,18 @@ export function formFor(s, arg) {
           date('deadline', '报名截止（北京）', a.deadline ?? now + 3600000) +
           field('capacity', '名额', a.capacity ?? 20, 'number') +
           text('description', '活动介绍', a.description, false) +
-          text('fields', '报名问题，每行一个', a.fields?.join('\n'), false) +
+          text(
+            'fields',
+            '每行一个问题，可用 | 列出选项，如「场次|上午|下午」',
+            a.fields?.map((v, i) => [v, ...(a.options?.[i] ?? [])].join('|')).join('\n'),
+            false,
+          ) +
+          select(
+            'material',
+            '报名附件',
+            { none: '无需附件', image: '图片', video: '视频', audio: '音频' },
+            a.material ?? 'none',
+          ) +
           picture('活动封面') +
           yes('review', '报名需要审核', a.review),
         'event',
@@ -279,7 +376,11 @@ export function formFor(s, arg) {
           name: x.name,
           venue: x.venue,
           description: x.description,
-          fields: list(x.fields),
+          material: x.material,
+          fields: list(x.fields).map((v) => v.split('|')[0]),
+          options: list(x.fields).some((v) => v.includes('|'))
+            ? list(x.fields).map((v) => v.split('|').slice(1))
+            : [],
           start: parse(x.start),
           end: parse(x.end),
           deadline: parse(x.deadline),
@@ -293,9 +394,20 @@ export function formFor(s, arg) {
       const a = lookup(c.activities, id)
       return form(
         '报名 · ' + a.name,
-        a.fields.map((k, i) => field('f' + i, k)).join('') || '<p>确认报名本次活动？</p>',
+        (a.material === 'image'
+          ? picture('上传报名图片')
+          : ['video', 'audio'].includes(a.material)
+            ? field('clip', '上传报名' + (a.material === 'video' ? '视频' : '音频'), '', 'file')
+            : '') +
+          a.fields
+            .map((k, i) =>
+              a.options?.[i]?.length
+                ? select('f' + i, k, Object.fromEntries(a.options[i].map((v) => [v, v])))
+                : field('f' + i, k),
+            )
+            .join('') || '<p>确认报名本次活动？</p>',
         'register',
-        (x) => ({ id, answers: a.fields.map((_, i) => x['f' + i]) }),
+        (x) => ({ id, material: x.file || x.clip, answers: a.fields.map((_, i) => x['f' + i]) }),
         '确认报名',
       )
     }

@@ -173,48 +173,89 @@ export function panels(s) {
       )
     }
     case '成员': {
-      return block(
-        '成员与权限',
-        admin ? open('设置粉丝称呼', 'title') + open('屏蔽词', 'words') : '',
-        rows(
-          ['成员', '角色', '签到天数', '积分', '状态', '操作'],
-          c.members.map((m) => {
-            const a = { user: m.user },
-              b = c.bans.find((x) => x.user === m.user),
-              owner = c.owner === u.id || ops
-            let buttons = ''
-            if (m.user !== c.owner && owner) {
-              buttons += cmd(
-                m.role === '管理员' ? '撤销管理' : '设为管理',
-                'members',
-                { ...a, mode: m.role === '管理员' ? 'revoke' : 'grant' },
-                'link',
-              )
-              if (c.owner === u.id || u.role === 'lead')
-                buttons += cmd('移交圈主', 'members', { ...a, mode: 'transfer' }, 'link')
-            }
-            if (admin && m.role === '成员')
-              buttons += b
-                ? cmd('解除禁言', 'punish', { ...a, hours: 0 }, 'link')
-                : open('禁言', 'ban', a, 'link danger')
-            if (ops) buttons += open('发补签卡', 'award', a, 'link')
-            if (u.role === 'lead')
-              buttons += cmd(
-                c.supporters.includes(m.user) ? '取消支持者' : '设为支持者',
-                'supporter',
-                { ...a, active: !c.supporters.includes(m.user) },
-                'link',
-              )
-            return [
-              who(m.user),
-              h(m.role),
-              m.days,
-              m.points,
-              b ? tag('禁言至 ' + time(b.until), 'red') : tag('正常', 'green'),
-              buttons || '—',
-            ]
-          }),
-        ),
+      return (
+        block(
+          '成员与权限',
+          admin ? open('设置粉丝称呼', 'title') + open('屏蔽词', 'words') : '',
+          rows(
+            ['成员', '角色', '签到天数', '积分', '状态', '操作'],
+            c.members.map((m) => {
+              const a = { user: m.user },
+                blocked = c.blocks?.some((b) => b.user === m.user),
+                b = c.bans.find((x) => x.user === m.user),
+                owner = c.owner === u.id || ops
+              let buttons = ''
+              if (m.user !== c.owner && owner) {
+                buttons += cmd(
+                  m.role === '管理员' ? '撤销管理' : '设为管理',
+                  'members',
+                  { ...a, mode: m.role === '管理员' ? 'revoke' : 'grant' },
+                  'link',
+                )
+                if (c.owner === u.id || u.role === 'lead')
+                  buttons += cmd('移交圈主', 'members', { ...a, mode: 'transfer' }, 'link')
+              }
+              if (admin && m.role === '成员')
+                buttons += b
+                  ? cmd('解除禁言', 'punish', { ...a, hours: 0 }, 'link')
+                  : open('禁言', 'ban', a, 'link danger')
+              if (admin && m.role === '成员')
+                buttons += blocked
+                  ? cmd('恢复访问', 'restrict', { ...a, active: false }, 'link')
+                  : open('禁止访问', 'restrict', a, 'link danger')
+              if (ops) buttons += open('发补签卡', 'award', a, 'link')
+              if (u.role === 'lead')
+                buttons += cmd(
+                  c.supporters.includes(m.user) ? '取消支持者' : '设为支持者',
+                  'supporter',
+                  { ...a, active: !c.supporters.includes(m.user) },
+                  'link',
+                )
+              return [
+                who(m.user),
+                h(m.role),
+                m.days,
+                m.points,
+                blocked
+                  ? tag('禁止访问', 'red')
+                  : b
+                    ? tag('禁言至 ' + time(b.until), 'red')
+                    : tag('正常', 'green'),
+                buttons || '—',
+              ]
+            }),
+          ),
+        ) +
+        (admin
+          ? block(
+              '近期治理记录',
+              '',
+              rows(
+                ['时间', '执行人', '操作', '对象', '原因'],
+                c.history.map((v) => [
+                  time(v.at),
+                  who(v.actor),
+                  h(
+                    {
+                      block: '禁止访问',
+                      restore: '恢复访问',
+                      mute: '禁言',
+                      unmute: '解除禁言',
+                      publish: '通过',
+                      pin: '置顶',
+                      hide: '隐藏',
+                      show: '恢复',
+                      grant: '授权',
+                      revoke: '撤销管理',
+                    }[v.mode] ??
+                      (v.mode || '更新词表'),
+                  ),
+                  v.target ? who(v.target) : v.ids.length + ' 条',
+                  h(v.reason),
+                ]),
+              ),
+            )
+          : '')
       )
     }
     case '签到': {
@@ -307,8 +348,17 @@ export function panels(s) {
               if (r && ['accepted', 'pending'].includes(r.state))
                 join = r.checked
                   ? tag('已到场', 'green')
-                  : (r.ticket ? `<code>${h(r.ticket)}</code>` : tag('审核中')) +
-                    cmd('取消报名', 'register', { ...arg, cancel: true })
+                  : (r.ticket
+                      ? (!r.expires || r.expires > home.now
+                          ? '<img class="pass" alt="签到二维码" src="/api/circles/' +
+                            c.id +
+                            '/pass?id=' +
+                            a.id +
+                            '"><code>' +
+                            h(r.ticket) +
+                            '</code>'
+                          : tag('已过期')) + cmd('刷新凭证', 'ticket', { id: a.id }, 'link')
+                      : tag('审核中')) + cmd('取消报名', 'register', { ...arg, cancel: true })
               else if (a.filled < a.capacity && home.now < a.deadline)
                 join = open('立即报名', 'register', arg, 'primary')
             }
@@ -320,7 +370,12 @@ export function panels(s) {
                       cmd(text, 'auditRegistration', { ...arg, registration: v.id, verdict: value }, 'link')
                     return [
                       who(v.user),
-                      h(v.answers.join(' · ')),
+                      h(v.answers.join(' · ')) +
+                        (v.material
+                          ? '<a class="button" href="/api/images/' +
+                            h(v.material) +
+                            '" target="_blank" rel="noopener">附件</a>'
+                          : ''),
                       v.checked ? '已核销' : stateTag(v.state),
                       ready && v.state === 'pending'
                         ? verdict('通过', 'accepted') + verdict('驳回', 'rejected')
@@ -372,6 +427,97 @@ export function panels(s) {
           c.board.map((v) => [v.rank, who(v.user), v.points]),
         ),
       )
+    case '企划': {
+      const toggle = (op, v) =>
+        cmd(v.disabled ? '启用' : '停用', op, { id: v.id, disabled: !v.disabled }, 'link')
+      const labels = {
+        sign: '签到',
+        post: '发布',
+        both: '签到与发布',
+        heat: '热度',
+        support: '支持者',
+        live: '直播',
+        album: '专辑',
+        highlight: '精选',
+        recommendation: '推荐',
+        banner: '横幅',
+      }
+      const permissions = ops || c.owner === u.id
+      return (
+        block(
+          '限时任务',
+          ops ? open('＋ 发布任务', 'campaign', {}, 'primary') : '',
+          rows(
+            ['名称', '目标', '剩余名额', '奖励', '结束时间', '操作'],
+            c.campaigns.map((v) => [
+              h(v.title),
+              h(labels[v.goal]) + ' ' + v.current + ' / ' + v.threshold,
+              v.left,
+              v.reward + ' 张补签卡',
+              time(v.end),
+              ops
+                ? toggle('campaign', v)
+                : v.claimed
+                  ? tag('已领取', 'green')
+                  : v.claimable
+                    ? cmd('领取奖励', 'redeem', { id: v.id }, 'primary')
+                    : tag('待完成'),
+            ]),
+          ),
+        ) +
+        block(
+          '展示位',
+          ops ? open('＋ 新建展示位', 'placement') : '',
+          rows(
+            ['标题', '类型', '说明', '开始时间', '结束时间', '操作'],
+            c.placements.map((v) => [
+              h(v.title),
+              h(labels[v.kind]),
+              h(v.details),
+              time(v.start),
+              time(v.end),
+              ops ? toggle('placement', v) : '—',
+            ]),
+          ),
+        ) +
+        (permissions
+          ? block(
+              '发言设置',
+              '',
+              Object.entries({ posting: '投稿', commenting: '评论' })
+                .map(([key, label]) =>
+                  cmd((c.switches[key] ? '暂停' : '开启') + label, 'switches', {
+                    key,
+                    enabled: !c.switches[key],
+                  }),
+                )
+                .join(' '),
+            )
+          : '') +
+        (ops
+          ? block(
+              '推荐与同步',
+              open('导入候选', 'candidates') +
+                open('推荐顺序', 'curate') +
+                (u.role === 'lead' ? cmd('重算并更新索引', 'rebuild', { ids: [c.id] }) : ''),
+              rows(
+                ['外部实体', '编号', '操作'],
+                home.entities.map((v) => [
+                  h(v.name),
+                  h(v.id),
+                  cmd(
+                    c.links.includes(v.id) ? '解除关联' : '关联',
+                    'link',
+                    { id: v.id, active: !c.links.includes(v.id) },
+                    'link',
+                  ),
+                ]),
+                '在实体目录录入后可关联到此处',
+              ),
+            )
+          : '')
+      )
+    }
     case '经营':
       return ['calendar', 'goods']
         .filter((k) => admin || c.tabs.includes(k === 'goods' ? '商品' : '日程'))
@@ -390,7 +536,14 @@ export function panels(s) {
                   ops
                     ? open('编辑', 'directory', a, 'link') +
                       cmd('删除', 'directory', { ...a, remove: true }, 'link danger')
-                    : '—',
+                    : list === 'calendar' && me && v.when > home.now
+                      ? cmd(
+                          v.reserved ? '取消预约' : '预约提醒',
+                          'reserve',
+                          { id: v.id, active: !v.reserved },
+                          'link',
+                        )
+                      : '—',
                 ]
               }),
             ),

@@ -65,11 +65,13 @@ export const staff = (user) => ['operator', 'lead'].includes(user.role)
 export const lead = (user) => user.role === 'lead'
 export const manager = (c, u) => staff(u) || c.owner === u.id || c.admins.includes(u.id)
 export function visible(c, u) {
+  if (!manager(c, u) && c.blocks?.some((v) => v.user === u.id)) return false
   return manager(c, u) || c.status === 'live' || (c.status === 'limited' && c.audience.includes(u.id))
 }
 export const activeBan = (c, uid, now) => c.bans.find((b) => b.user === uid && b.until > now)
 export function requireMember({ c, u, now }) {
   can(c.members.includes(u.id), '需要先加入圈子')
+  can(!c.blocks?.some((v) => v.user === u.id), '当前用户已被限制访问')
   can(!activeBan(c, u.id, now), '当前账号处于禁言期')
 }
 export function cleanContent(c, input, max = 2000) {

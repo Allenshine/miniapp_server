@@ -144,6 +144,7 @@ export function seed(db, now = Date.now()) {
           featured: false,
         })
       db.put('circles', c)
+      db.index(c)
     })
   })
   perform(

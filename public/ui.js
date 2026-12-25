@@ -1,4 +1,5 @@
 import { h, btn, open, cmd, tag, time, stateTag, rows, panels, blank, artwork } from './panels.js'
+import { monitor, stream, entities } from './monitor.js'
 import { formFor } from './forms.js'
 
 const root = document.querySelector('#root'),
@@ -17,6 +18,10 @@ const s = {
   order: 'heat',
 }
 const tasks = {
+  opening: '活动开场提醒',
+  registration: '报名待审提醒',
+  index: '更新索引',
+  appointment: '日程提醒',
   weekly: '每周权益提醒',
   rank: '内容排序',
   reminder: '签到提醒',
@@ -28,6 +33,22 @@ const tasks = {
   announcement: '发送公告',
 }
 const verbs = {
+  restrict: '访问限制',
+  callback: '审批回调',
+  campaign: '签到企划',
+  placement: '展示位',
+  reserve: '预约',
+  reconcile: '校验与补录',
+  link: '关联',
+  redeem: '领取',
+  joinSign: '加入并签到',
+  switches: '发言设置',
+  curate: '推荐排序',
+  ticket: '刷新入场码',
+  entity: '录入实体',
+  rebuild: '重算',
+  candidates: '候选内容',
+  receive: '外部事件',
   propose: '提交变更',
   decide: '处理申请',
   apply: '应用配置',
@@ -77,6 +98,8 @@ const icons = {
   圈子管理: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
   审核中心: 'M6 5H4v16h16V5h-2 M8 3h8v4H8z M8 14l3 3 5-6',
   任务队列: 'M4 7h16 M4 12h16 M4 17h16 M8 5v4 M16 10v4 M10 15v4',
+  服务链路: 'M3 3h6v6H3z M15 15h6v6h-6z M6 9v9h9 M15 3h6v6h-6z M9 6h6',
+  实体目录: 'M12 2l10 5-10 5L2 7z M2 12l10 5 10-5 M2 17l10 5 10-5',
   操作记录: 'M4 11a8 8 0 1 1 1 5 M4 5v6h5 M12 7v6l3 2',
   我的圈子: 'M12 20S3 15 3 9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 6-9 11-9 11Z',
   刷新: 'M4 11a8 8 0 0 1 14-5l2 3m0-6v6h-6 M20 13a8 8 0 0 1-14 5l-2-3m0 6v-6h6',
@@ -263,11 +286,18 @@ function operations() {
 function detail() {
   const c = s.c,
     ops = s.home.viewer.role !== 'fan'
-  const tabs = ['内容', '成员', '签到', '奖励', '活动', '群聊', '榜单', '经营', '消息'].filter((tab) => {
-    if (c.managing || ['成员', '签到', '奖励', '消息'].includes(tab)) return true
-    const related = { 内容: ['动态', '讨论', '资讯'], 经营: ['日程', '商品'] }[tab] ?? [tab]
-    return related.some((x) => c.tabs.includes(x))
-  })
+  const tabs = ['内容', '推荐', '企划', '成员', '签到', '奖励', '活动', '群聊', '榜单', '经营', '消息'].filter(
+    (tab) => {
+      if (c.managing || ['成员', '签到', '奖励', '消息'].includes(tab)) return true
+      if (tab === '企划') return true
+      const related = {
+        推荐: ['动态', '讨论', '资讯'],
+        内容: ['动态', '讨论', '资讯'],
+        经营: ['日程', '商品'],
+      }[tab] ?? [tab]
+      return related.some((x) => c.tabs.includes(x))
+    },
+  )
   if (!tabs.includes(s.tab)) s.tab = tabs[0]
   return (
     `<section class="block overview"><div class="bar"><div class="rowName">${artwork(c, 70)}
@@ -278,19 +308,21 @@ function detail() {
       ops
         ? btn('编辑配置', 'edit', { id: c.id }, 'primary')
         : !c.joined
-          ? cmd('加入圈子', 'membership', { mode: 'join' }, 'primary')
+          ? cmd('加入圈子', 'membership', { mode: 'join' }) + cmd('加入并签到', 'joinSign', {}, 'primary')
           : (s.home.viewer.id !== c.owner ? cmd('退出圈子', 'membership', { mode: 'leave' }) : '') +
             (c.signed ? tag('已签到', 'green') : cmd('签到', 'sign', {}, 'primary'))
     }</div></div>
     <div class="tabs">${tabs.map((x) => btn(x + (x === '消息' && c.unread ? ' ' + c.unread : ''), 'tab', { x }, s.tab === x ? 'active' : '')).join('')}</div></section>` +
-    panels(s)
+    (s.tab === '推荐' && s.feed ? stream(s) : panels(s))
   )
 }
 function render() {
   const { home, c } = s,
     u = home.viewer,
     ops = u.role !== 'fan'
-  const nav = ops ? ['圈子管理', '审核中心', '任务队列', '操作记录'] : ['圈子管理', '我的圈子']
+  const nav = ops
+    ? ['圈子管理', '审核中心', '实体目录', '任务队列', '操作记录', '服务链路']
+    : ['圈子管理', '我的圈子']
   const waiting = home.reviews?.filter((r) => r.state === 'pending').length
   root.innerHTML = `<aside>${logo}<div class="navhead">${ops ? '运营工作台' : '社区空间'}</div><nav>${nav.map((x) => `<button class="${s.page === x ? 'selected' : ''}" data-go="page" data-arg='${JSON.stringify({ x })}'>${icon(x)}${x}${x === '审核中心' && waiting ? `<span>${waiting}</span>` : ''}</button>`).join('')}</nav>
     <div class="sidefoot"><i></i> 本地演示环境</div></aside>
@@ -298,7 +330,14 @@ function render() {
     <div class="tools"><button class="subtle" title="刷新" aria-label="刷新" data-go="refresh">${icon('刷新')}</button>
     <span class="avatar">${h(u.name[0])}</span><select id="account" aria-label="切换演示身份">${home.accounts.map((a) => `<option value="${a.id}" ${a.id === u.id ? 'selected' : ''}>${h(a.name)} · ${h(a.title)}</option>`).join('')}</select>
     ${btn('退出', 'logout', {}, 'subtle')}</div></header>
-    <div class="content">${c ? detail() : s.page === '审核中心' ? reviews() : s.page === '任务队列' || s.page === '操作记录' ? operations() : catalog()}</div></main>`
+    <div class="content">${c ? detail() : s.page === '服务链路' ? monitor(s) : s.page === '实体目录' ? entities(s) : s.page === '审核中心' ? reviews() : s.page === '任务队列' || s.page === '操作记录' ? operations() : catalog()}</div></main>`
+}
+async function loadFeed(more = false) {
+  const next = more ? s.feed?.next : null
+  const page = await api(
+    'circles/' + s.c.id + '/feed?limit=10&mode=' + (s.mode ?? 'mixed') + (next ? '&cursor=' + next : ''),
+  )
+  s.feed = next ? { ...page, items: [...s.feed.items, ...page.items] } : page
 }
 async function refresh(key = s.c?.id) {
   s.home = await api('home')
@@ -306,6 +345,12 @@ async function refresh(key = s.c?.id) {
   s.c =
     key && s.home.circles.some((c) => c.id === key) ? await api('circles/' + key + '?period=' + s.period) : null
   if (s.home.viewer.role === 'fan' && !['圈子管理', '我的圈子'].includes(s.page)) s.page = '圈子管理'
+  if (s.c && s.tab === '推荐') await loadFeed()
+  if (!s.c && s.page === '服务链路') {
+    s.trace = null
+    s.system = await api('system')
+  }
+  if (!s.c && s.page === '实体目录') s.directory = await api('entities')
   render()
 }
 async function command(op, data) {
@@ -332,7 +377,9 @@ function dialog(arg) {
       for (const key of ['file', 'clip'])
         if (args[key]) {
           if (args[key].size) {
-            const res = await fetch(key === 'file' ? '/api/images' : '/api/clips', {
+            const grant = await api('uploads', { purpose: key === 'file' ? 'image' : 'clip' })
+            const res = await fetch(grant.path, {
+              headers: { 'X-Upload-Key': grant.key },
               method: 'POST',
               body: args[key],
             })
@@ -358,6 +405,24 @@ const checked = (name) =>
   [...document.querySelectorAll('input[name="' + name + '"]:checked')].map((node) => node.value)
 async function click(go, a) {
   switch (go) {
+    case 'trace': {
+      const payload = await api('system' + (a.key ? '?trace=' + a.key : ''))
+      s.trace = a.key
+      s.system = a.key
+        ? {
+            ...payload,
+            spans: [...payload.spans, ...s.system.spans.filter((v) => v.trace !== a.key)].slice(0, 150),
+          }
+        : payload
+      return render()
+    }
+    case 'mode':
+      s.mode = a.mode
+      await loadFeed()
+      return render()
+    case 'more':
+      await loadFeed(true)
+      return render()
     case 'login':
       await api('login', a)
       sessionStorage.removeItem('signedOut')
@@ -427,12 +492,14 @@ document.addEventListener('click', async (event) => {
   const b = event.target.closest('[data-go]')
   if (!b || busy) return
   busy = true
+  root.inert = true
   try {
     await click(b.dataset.go, JSON.parse(b.dataset.arg || '{}'))
   } catch (e) {
     if (e.code === 401) await loginScreen()
     else flash(e.message)
   } finally {
+    root.inert = false
     busy = false
   }
 })
@@ -444,12 +511,15 @@ document.addEventListener('input', (e) => {
   }
 })
 document.addEventListener('change', async (e) => {
-  if (e.target.id !== 'account') return
+  if (e.target.id !== 'account' || busy) return
+  root.inert = busy = true
   try {
     await api('login', { user: e.target.value })
     await refresh()
   } catch (err) {
     flash(err.message)
+  } finally {
+    root.inert = busy = false
   }
 })
 try {
